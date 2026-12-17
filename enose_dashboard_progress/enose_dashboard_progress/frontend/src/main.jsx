@@ -1,713 +1,829 @@
-import React, {useEffect, useState} from "react";
-import {createRoot} from "react-dom/client";
-import {LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer} from "recharts";
-import jsPDF from "jspdf";
+import React, { useEffect, useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  BarChart,
+  Bar,
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+  Cell,
+} from "recharts";
 import "./style.css";
-import * as XLSX from "xlsx-js-style";
 
-const CONTAINER_URL = "backend-db.bravedesert-90e1dd1a.indonesiacentral.azurecontainerapps.io";
+const CONTAINER_URL =
+  "backend-db.bravedesert-90e1dd1a.indonesiacentral.azurecontainerapps.io";
 const API = import.meta.env.VITE_API_URL || `https://${CONTAINER_URL}`;
-const WS_URL = import.meta.env.VITE_WS_URL || `wss://${CONTAINER_URL}/ws`;
+const WS_URL =
+  import.meta.env.VITE_WS_URL ||
+  API.replace(/^http:\/\//i, "ws://").replace(/^https:\/\//i, "wss://") + "/ws";
 
-// Pemetaan Volatile Compounds berdasarkan spesifikasi teknis sensor
-const sensorCompounds = {
-  MQ3: "Benzene, Alcohol, Aldehyde",
-  MQ6: "CO, LPG, Methane",
-  MQ7: "Acetone, Methanol, Alcohol",
-  MQ135: "CO₂, CO, Ammonia",
-  TGS2600: "Ethanol, Hydrogen, Iso-butane",
-  TGS2602: "Ammonia, Toluene, Hydrogen",
-  TGS2611: "Methane, Iso-butane, Hydrogen",
-  TGS2620: "Alcohol, Hydrogen, Ethanol",
-  Temp: "Temperature (°C)",
-  Hum: "Humidity (%)"
+const GAS_LABELS_D2 = [
+  "etanol",
+  "etilena",
+  "amonia",
+  "asetaldehida",
+  "aseton",
+  "toluena",
+];
+
+const GAS_COLORS = {
+  etanol: "#14b8a6",
+  etilena: "#10b981",
+  amonia: "#f59e0b",
+  asetaldehida: "#38bdf8",
+  aseton: "#a78bfa",
+  toluena: "#f43f5e",
 };
 
+const OTA_OFFICIAL_STATES = [
+  "IDLE",
+  "AVAILABLE",
+  "DOWNLOADING",
+  "VERIFYING_SHA256",
+  "FLASHING",
+  "REBOOTING",
+  "PENDING_VERIFY",
+  "COMMITTED",
+  "ROLLBACK",
+  "FAILED",
+];
+
 function App() {
-  const [type, setType] = useState("robusta");
-  const [status, setStatus] = useState("Green Bean");
-  const [batch, setBatch] = useState("1");
-  const [data, setData] = useState([]);
-  const [stats, setStats] = useState(null);
-  const [backendStatus, setBackendStatus] = useState("Checking...");
+  const [backendOnline, setBackendOnline] = useState(false);
   const [dbStatus, setDbStatus] = useState("Checking...");
-  const [isOnline, setIsOnline] = useState(false);
-  const [fwVersion, setFwVersion] = useState("v1.0");
-  
-  // State untuk Modal Upload Firmware OTA
+  const [includeSynthetic, setIncludeSynthetic] = useState(false);
+  const [selectedDevice, setSelectedDevice] = useState("");
+
+  // D1-D6 State
+  const [devices, setDevices] = useState([]);
+  const [inferences, setInferences] = useState([]);
+  const [ingestionHealth, setIngestionHealth] = useState({
+    total_received: 0,
+    accepted_count: 0,
+    deduplicated_count: 0,
+    dead_letter_count: 0,
+    ts_fallback_count: 0,
+    alarm_count: 0,
+    last_ingest_at: null,
+    uptime_seconds: 0,
+  });
+  const [deadLetters, setDeadLetters] = useState([]);
+  const [alarms, setAlarms] = useState([]);
+  const [otaStatuses, setOtaStatuses] = useState([]);
+  const [otaRegistry, setOtaRegistry] = useState([]);
+
+  // Modal OTA Upload
   const [showModal, setShowModal] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
+  const [firmwareVersionInput, setFirmwareVersionInput] = useState("");
   const [isUploading, setIsUploading] = useState(false);
   const [uploadStatusMsg, setUploadStatusMsg] = useState("");
 
-  const [currentPage, setCurrentPage] = useState(1);
-  const ITEMS_PER_PAGE = 50;
+  async function fetchJson(url) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(5000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
 
-  async function checkHealth() {
+  async function refreshAll() {
     try {
-      const res = await fetch(`${API}/api/health`, { signal: AbortSignal.timeout(3000) });
-      if (res.ok) {
-        const json = await res.json();
-        setBackendStatus("Online");
-        setDbStatus(json.db ?? "Connected");
-        setIsOnline(true);
-      } else {
-        setBackendStatus("Error");
-        setDbStatus("Disconnected");
-        setIsOnline(false);
-      }
-    } catch (err) {
-      setBackendStatus("Offline");
+      const healthRes = await fetchJson(`${API}/api/health`);
+      setBackendOnline(true);
+      setDbStatus(healthRes.db || "Connected");
+    } catch {
+      setBackendOnline(false);
       setDbStatus("Disconnected");
-      setIsOnline(false);
     }
+
+    const devQuery = selectedDevice
+      ? `&device_id=${encodeURIComponent(selectedDevice)}`
+      : "";
+
+    const results = await Promise.allSettled([
+      fetchJson(`${API}/api/v1/devices`),
+      fetchJson(
+        `${API}/api/v1/telemetry/inference?include_synthetic=${includeSynthetic}${devQuery}&limit=150`
+      ),
+      fetchJson(`${API}/api/v1/health/ingestion`),
+      fetchJson(`${API}/api/v1/dead-letter?limit=50`),
+      fetchJson(`${API}/api/v1/alarms?limit=50`),
+      fetchJson(`${API}/api/v1/ota/status`),
+      fetchJson(`${API}/api/v1/ota/registry`),
+    ]);
+
+    if (results[0].status === "fulfilled") setDevices(results[0].value);
+    if (results[1].status === "fulfilled") setInferences(results[1].value);
+    if (results[2].status === "fulfilled") setIngestionHealth(results[2].value);
+    if (results[3].status === "fulfilled") setDeadLetters(results[3].value);
+    if (results[4].status === "fulfilled") setAlarms(results[4].value);
+    if (results[5].status === "fulfilled") setOtaStatuses(results[5].value);
+    if (results[6].status === "fulfilled") setOtaRegistry(results[6].value);
   }
-
-  async function load() {
-    try {
-      const batchQuery = batch === "all" ? "" : `&batch=${batch}`;
-      const rows = await fetch(`${API}/api/sampling?coffee_type=${type}&bean_status=${status}${batchQuery}`).then(r=>r.json());
-      const reversedRows = rows.reverse();
-      setData(reversedRows);
-      
-      if (reversedRows.length > 0) {
-        const latest = reversedRows[reversedRows.length - 1];
-        const currentFw = latest.data?.firmware_version || latest.firmware_version;
-        if (currentFw) setFwVersion(currentFw);
-      }
-
-      const s = await fetch(`${API}/api/statistics?coffee_type=${type}&bean_status=${status}${batchQuery}`).then(r=>r.json());
-      setStats(s);
-    } catch (err) {
-      console.error("Gagal memuat data:", err);
-    }
-  }
-
-  useEffect(() => { 
-    checkHealth();
-    load(); 
-    const healthInterval = setInterval(checkHealth, 10000);
-    return () => clearInterval(healthInterval);
-  }, [type, status, batch]);
 
   useEffect(() => {
-    const ws = new WebSocket(WS_URL);
-    ws.onmessage = e => {
-      const item = JSON.parse(e.data);
-      const incomingType = item.coffee_type || item.data?.coffee_type;
-      const incomingStatus = item.bean_status || item.data?.bean_status;
-      const incomingBatch = item.batch || item.data?.batch;
-      
-      const incomingFw = item.data?.firmware_version || item.firmware_version;
-      if (incomingFw) {
-         setFwVersion(incomingFw);
-      }
+    refreshAll();
+    const timer = setInterval(refreshAll, 10000);
+    return () => clearInterval(timer);
+  }, [includeSynthetic, selectedDevice]);
 
-      const isTypeMatch = incomingType === type;
-      const isStatusMatch = !incomingStatus || incomingStatus === status;
-      const isBatchMatch = batch === "all" || !incomingBatch || String(incomingBatch) === String(batch);
-
-      if (isTypeMatch && isStatusMatch && isBatchMatch) {
-        const limit = batch === "all" ? -2000 : -100;
-        setData(prev => [...prev, item].slice(limit));
-      }
+  useEffect(() => {
+    let ws;
+    try {
+      ws = new WebSocket(WS_URL);
+      ws.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg.event === "inference" && msg.data) {
+            if (!includeSynthetic && msg.data.synthetic) return;
+            if (selectedDevice && msg.data.device_id !== selectedDevice) return;
+            setInferences((prev) => [msg.data, ...prev].slice(0, 150));
+            if (msg.device) {
+              setDevices((prev) => {
+                const others = prev.filter(
+                  (d) => d.device_id !== msg.device.device_id
+                );
+                return [msg.device, ...others];
+              });
+            }
+            if (Array.isArray(msg.alarms) && msg.alarms.length > 0) {
+              setAlarms((prev) => [...msg.alarms, ...prev].slice(0, 50));
+            }
+          } else if (msg.event === "dead_letter" && msg.data) {
+            setDeadLetters((prev) => [msg.data, ...prev].slice(0, 50));
+          } else if (msg.event === "ota_status" && msg.data) {
+            setOtaStatuses((prev) => {
+              const others = prev.filter(
+                (o) => o.device_id !== msg.data.device_id
+              );
+              return [msg.data, ...others];
+            });
+          }
+        } catch {
+          // Abaikan pesan non-JSON
+        }
+      };
+    } catch {
+      // Abaikan jika WS gagal inisialisasi
+    }
+    return () => {
+      if (ws) ws.close();
     };
-    ws.onerror = () => setIsOnline(false);
-    ws.onopen = () => setIsOnline(true);
-    return () => ws.close();
-  }, [type, status, batch]);
+  }, [includeSynthetic, selectedDevice]);
 
-  const handleTypeChange = (e) => {
-    setType(e.target.value);
-    setCurrentPage(1);
-  };
-
-  const handleStatusChange = (e) => {
-    setStatus(e.target.value);
-    setCurrentPage(1);
-  };
-
-  const handleBatchChange = (e) => {
-    setBatch(e.target.value);
-    setCurrentPage(1);
-  };
-
-  // Handler Upload File Firmware .bin yang Aman dari Parsing Error
   async function handleFirmwareUpload(e) {
     e.preventDefault();
     if (!selectedFile) {
-      alert("Pilih file .bin terlebih dahulu!");
+      setUploadStatusMsg("Pilih file .bin terlebih dahulu.");
       return;
     }
-
     if (!selectedFile.name.endsWith(".bin")) {
-      alert("File harus berformat .bin!");
+      setUploadStatusMsg("File harus berekstensi .bin.");
       return;
     }
 
     setIsUploading(true);
     setUploadStatusMsg("Mengunggah firmware ke Azure Storage...");
-
     const formData = new FormData();
     formData.append("firmware", selectedFile);
+    if (firmwareVersionInput.trim()) {
+      formData.append("version", firmwareVersionInput.trim());
+    }
 
     try {
       const res = await fetch(`${API}/api/firmware`, {
         method: "POST",
         body: formData,
       });
-
-      const contentType = res.headers.get("content-type") || "";
-      let result;
-
-      if (contentType.includes("application/json")) {
-        result = await res.json();
-      } else {
-        const textError = await res.text();
-        result = { message: textError || `HTTP Error ${res.status}` };
-      }
-
+      const result = await res.json().catch(() => ({}));
       if (res.ok) {
-        setUploadStatusMsg("✅ Upload sukses! Pemicu OTA terkirim ke ESP32-S3.");
+        setUploadStatusMsg(
+          `Firmware ${result.file_name} berhasil diunggah (SHA256 tercatat).`
+        );
+        refreshAll();
         setTimeout(() => {
           setShowModal(false);
           setSelectedFile(null);
+          setFirmwareVersionInput("");
           setUploadStatusMsg("");
-        }, 2000);
+        }, 1800);
       } else {
-        setUploadStatusMsg(`❌ Error: ${result.message || "Gagal mengunggah"}`);
+        setUploadStatusMsg(`Gagal: ${result.message || res.statusText}`);
       }
     } catch (err) {
-      setUploadStatusMsg(`❌ Gagal terhubung ke server: ${err.message}`);
+      setUploadStatusMsg(`Error jaringan: ${err.message}`);
     } finally {
       setIsUploading(false);
     }
   }
 
-  const getActualExportData = () => {
-    return data.map((item, index) => {
-      const confScore = item.data?.confidence_score ?? item.confidence_score ?? item.data?.sensors?.confidence_score;
-      const isAccurate = confScore !== undefined && confScore >= 90;
-      const s = item.data?.sensors ?? item.sensors ?? item.data ?? {};
-      
-      return {
-        No: index + 1,
-        Time: new Date(item.timestamp).toLocaleTimeString("id-ID"),
-        Temp: s.temperature ?? 0,
-        Hum: s.humidity ?? 0,
-        MQ3: s.mq3 ?? 0,
-        MQ6: s.mq6 ?? 0,
-        MQ7: s.mq7 ?? 0,
-        MQ135: s.mq135 ?? 0,
-        TGS2600: s.tgs2600 ?? 0,
-        TGS2602: s.tgs2602 ?? 0,
-        TGS2611: s.tgs2611 ?? 0,
-        TGS2620: s.tgs2620 ?? 0,
-        Classification: item.data?.coffee_type || item.coffee_type || "Unknown",
-        Status: item.data?.bean_status || item.bean_status || status,
-        Batch: item.data?.batch || item.batch || (batch === "all" ? "Mixed" : batch),
-        "Confidence Score": confScore !== undefined ? `${confScore}%` : "Not trained",
-        "Accuration Status": confScore !== undefined ? (isAccurate ? "Accurate" : "Not Accurate") : "Not yet trained in edge impulse"
-      };
+  // D1: Hitung 3 status perangkat resmi (online / shutdown / will)
+  const deviceCounts = useMemo(() => {
+    const counts = { online: 0, shutdown: 0, will: 0 };
+    devices.forEach((d) => {
+      const s = (d.status || "").toLowerCase();
+      if (s === "online") counts.online += 1;
+      else if (s === "shutdown") counts.shutdown += 1;
+      else if (s === "will") counts.will += 1;
     });
-  };
+    return counts;
+  }, [devices]);
 
-  function exportPDF() {
-    const pdf = new jsPDF();
-    const currentDate = new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "2-digit", year: "numeric" });
-    const currentTime = new Date().toLocaleTimeString("id-ID");
-
-    pdf.setFontSize(14);
-    pdf.setFont("helvetica", "bold");
-    pdf.text("E-NOSE ML VALIDATION REPORT", 105, 15, { align: "center" });
-
-    pdf.setDrawColor(150, 150, 150);
-    pdf.setLineWidth(0.5);
-    pdf.line(14, 19, 196, 19);
-
-    pdf.setFontSize(10);
-    pdf.setFont("helvetica", "normal");
-    pdf.text("Device Used: esp32s3-device-01", 14, 26);
-    pdf.text(`Tanggal Pengujian: ${currentDate} ${currentTime}`, 14, 32);
-    
-    const batchLabel = batch === "all" ? "Total Batch" : `Batch ${batch}`;
-    pdf.text(`Sample Setup: ${type.toUpperCase()} | ${status} | ${batchLabel}`, 14, 38);
-
-    const actualSamples = getActualExportData();
-
-    let validCount = 0;
-    let accurateCount = 0;
-    actualSamples.forEach(item => {
-      if (item["Confidence Score"] !== "Not trained") {
-        validCount++;
-        if (item["Accuration Status"] === "Accurate") accurateCount++;
-      }
-    });
-
-    const notAccurateCount = validCount - accurateCount;
-    const totalAccuracyPercent = validCount > 0 ? ((accurateCount / validCount) * 100).toFixed(1) + "%" : "N/A";
-
-    let summaryY = 44;
-    pdf.setFillColor(245, 247, 250);
-    pdf.rect(14, summaryY, 182, 18, "F");
-    pdf.setDrawColor(210, 215, 220);
-    pdf.rect(14, summaryY, 182, 18, "S");
-
-    pdf.setFontSize(9);
-    pdf.setFont("helvetica", "bold");
-    pdf.text("Total Sample", 22, summaryY + 6);
-    pdf.text("Trained Data", 62, summaryY + 6);
-    pdf.text("Accurate (>=90%)", 107, summaryY + 6);
-    pdf.text("Not Accurate", 145, summaryY + 6);
-    pdf.text("Total Accuracy", 175, summaryY + 6);
-
-    pdf.setFont("helvetica", "normal");
-    pdf.text(actualSamples.length.toString(), 25, summaryY + 13);
-    pdf.text(validCount.toString(), 65, summaryY + 13);
-    pdf.text(accurateCount.toString(), 115, summaryY + 13);
-    pdf.text(notAccurateCount.toString(), 152, summaryY + 13);
-    pdf.text(totalAccuracyPercent, 180, summaryY + 13);
-
-    let startY = 70;
-    pdf.setFont("helvetica", "bold");
-    pdf.setFontSize(11);
-    pdf.text("Detailed Classification & Confidence Results", 14, startY);
-
-    startY += 5;
-    pdf.setFontSize(9);
-    pdf.setFillColor(211, 84, 0);
-    pdf.setTextColor(255, 255, 255);
-    pdf.rect(14, startY, 182, 7, "F");
-    pdf.text("No", 17, startY + 5);
-    pdf.text("Time", 30, startY + 5);
-    pdf.text("Class", 55, startY + 5);
-    pdf.text("Status", 80, startY + 5);
-    pdf.text("Confidence", 110, startY + 5);
-    pdf.text("Accuration Status", 145, startY + 5);
-
-    startY += 7;
-    pdf.setTextColor(0, 0, 0);
-    pdf.setFont("helvetica", "normal");
-    pdf.setFontSize(8);
-
-    actualSamples.forEach((item, index) => {
-      if (startY > 275) {
-        pdf.addPage();
-        startY = 20;
-      }
-
-      if (index % 2 === 0) {
-        pdf.setFillColor(250, 250, 250);
-        pdf.rect(14, startY, 182, 6, "F");
-      }
-
-      pdf.text(item.No.toString(), 17, startY + 4);
-      pdf.text(item.Time, 30, startY + 4);
-      pdf.text(item.Classification, 55, startY + 4);
-      pdf.text(item.Status, 80, startY + 4);
-      pdf.text(item["Confidence Score"], 110, startY + 4);
-      
-      if (item["Accuration Status"] === "Accurate") {
-        pdf.setTextColor(39, 174, 96);
-      } else if (item["Accuration Status"] === "Not Accurate") {
-        pdf.setTextColor(192, 57, 43);
-      } else {
-        pdf.setTextColor(100, 100, 100);
-      }
-      pdf.text(item["Accuration Status"], 145, startY + 4);
-      
-      pdf.setTextColor(0, 0, 0);
-      pdf.setDrawColor(230, 230, 230);
-      pdf.line(14, startY + 6, 196, startY + 6);
-
-      startY += 6;
-    });
-
-    pdf.save(`E-Nose-ML-Validation-Report.pdf`);
-  }
-
-  function exportCSV() {
-    const actualSamples = getActualExportData();
-    const worksheet = XLSX.utils.json_to_sheet(actualSamples);
-    const workbook = XLSX.utils.book_new();
-
-    XLSX.utils.book_append_sheet(workbook, worksheet, "Validation Data");
-
-    worksheet["!cols"] = [
-      { wch: 5 }, { wch: 12 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 8 }, 
-      { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, { wch: 10 }, 
-      { wch: 15 }, { wch: 15 }, { wch: 10 }, { wch: 18 }, { wch: 28 }
-    ];
-    worksheet["!rows"] = [{ hpt: 25 }];
-
-    const headerCells = ["A1", "B1", "C1", "D1", "E1", "F1", "G1", "H1", "I1", "J1", "K1", "L1", "M1", "N1", "O1", "P1", "Q1"];
-    headerCells.forEach((cell) => {
-      if(worksheet[cell]) {
-        worksheet[cell].s = {
-          fill: { fgColor: { rgb: "D35400" } },
-          font: { name: "Arial", sz: 10, bold: true, color: { rgb: "FFFFFF" } },
-          alignment: { horizontal: "center", vertical: "center" },
-          border: {
-            top: { style: "thin", color: { rgb: "FFFFFF" } },
-            bottom: { style: "thin", color: { rgb: "FFFFFF" } },
-            left: { style: "thin", color: { rgb: "FFFFFF" } },
-            right: { style: "thin", color: { rgb: "FFFFFF" } }
-          }
-        };
-      }
-    });
-
-    const range = XLSX.utils.decode_range(worksheet["!ref"]);
-    for (let row = range.s.r; row <= range.e.r; row++) {
-      for (let col = range.s.c; col <= range.e.c; col++) {
-        const cellAddress = XLSX.utils.encode_cell({ r: row, c: col });
-        if (!worksheet[cellAddress]) continue;
-
-        worksheet[cellAddress].s = {
-          ...(worksheet[cellAddress].s || {}),
-          border: {
-            top: { style: "thin", color: { rgb: "BFBFBF" } },
-            bottom: { style: "thin", color: { rgb: "BFBFBF" } },
-            left: { style: "thin", color: { rgb: "BFBFBF" } },
-            right: { style: "thin", color: { rgb: "BFBFBF" } }
-          },
-          alignment: {
-            vertical: "center",
-            horizontal: col === 0 ? "center" : "left"
-          }
-        };
-
-        if (col === 16 && row > 0) {
-          const acc_status = worksheet[cellAddress].v;
-          if (acc_status === "Accurate") {
-            worksheet[cellAddress].s = {
-              ...worksheet[cellAddress].s,
-              fill: { fgColor: { rgb: "C6EFCE" } },
-              font: { bold: true, color: { rgb: "006100" } },
-              alignment: { horizontal: "center", vertical: "center" }
-            };
-          } else if (acc_status === "Not Accurate") {
-            worksheet[cellAddress].s = {
-              ...worksheet[cellAddress].s,
-              fill: { fgColor: { rgb: "FFC7CE" } },
-              font: { bold: true, color: { rgb: "9C0006" } },
-              alignment: { horizontal: "center", vertical: "center" }
-            };
-          } else {
-             worksheet[cellAddress].s = {
-              ...worksheet[cellAddress].s,
-              font: { color: { rgb: "666666" } },
-              alignment: { horizontal: "center", vertical: "center" }
-            };
-          }
-        }
-      }
+  // D2: Ambil fw_version & slot_aktif terbaru dari perangkat atau telemetri
+  const activeDeviceInfo = useMemo(() => {
+    if (selectedDevice) {
+      const found = devices.find((d) => d.device_id === selectedDevice);
+      if (found) return found;
     }
-
-    worksheet["!autofilter"] = { ref: worksheet["!ref"] };
-    worksheet["!freeze"] = { xSplit: 0, ySplit: 1 };
-
-    XLSX.writeFile(workbook, "E-Nose-ML-Validation-Report.xlsx");
-  }
-
-  const chartData = data.map((x, i) => {
-    const s = x.data?.sensors ?? x.sensors ?? x.data ?? {};
+    if (devices.length > 0) return devices[0];
+    if (inferences.length > 0) {
+      return {
+        device_id: inferences[0].device_id,
+        fw_version: inferences[0].fw_version,
+        slot_aktif: inferences[0].slot_aktif,
+        status: "online",
+      };
+    }
     return {
-      n: i + 1, 
-      MQ3: s.mq3 ?? 0, 
-      MQ6: s.mq6 ?? 0,
-      MQ7: s.mq7 ?? 0,
-      MQ135: s.mq135 ?? 0, 
-      TGS2600: s.tgs2600 ?? 0,
-      TGS2602: s.tgs2602 ?? 0,
-      TGS2611: s.tgs2611 ?? 0,
-      TGS2620: s.tgs2620 ?? 0,
-      Temp: s.temperature ?? 0,
-      Hum: s.humidity ?? 0,
+      device_id: "-",
+      fw_version: "-",
+      slot_aktif: "-",
+      status: "shutdown",
     };
-  });
+  }, [devices, inferences, selectedDevice]);
 
-  const sensorKeys = ['MQ3', 'MQ6', 'MQ7', 'MQ135', 'TGS2600', 'TGS2602', 'TGS2611', 'TGS2620', 'Temp', 'Hum'];
-  
-  const colors = ['#e67e22', '#607d8b', '#27ae60', '#8e44ad', '#f1c40f', '#e91e63', '#34495e', '#16a085', '#c0392b', '#3498db'];
+  // D3: Deret waktu probabilitas 6 gas & sebaran klasifikasi 6 gas
+  const timeSeriesData = useMemo(() => {
+    return inferences
+      .slice()
+      .reverse()
+      .map((rec, idx) => {
+        const skor = rec.payload?.skor || [0, 0, 0, 0, 0, 0];
+        return {
+          idx: idx + 1,
+          waktu: new Date(rec.ts_effective).toLocaleTimeString("id-ID"),
+          etanol: Number(((skor[0] || 0) * 100).toFixed(1)),
+          etilena: Number(((skor[1] || 0) * 100).toFixed(1)),
+          amonia: Number(((skor[2] || 0) * 100).toFixed(1)),
+          asetaldehida: Number(((skor[3] || 0) * 100).toFixed(1)),
+          aseton: Number(((skor[4] || 0) * 100).toFixed(1)),
+          toluena: Number(((skor[5] || 0) * 100).toFixed(1)),
+        };
+      });
+  }, [inferences]);
 
-  const latestItem = data[data.length - 1] || {};
-  const latestConf = latestItem?.data?.confidence_score ?? latestItem?.confidence_score ?? latestItem?.data?.sensors?.confidence_score;
-  const isTrained = latestConf !== undefined;
-  
-  const accuracyDisplay = isTrained 
-    ? `${latestConf}%` 
-    : <span style={{fontSize: '13px', lineHeight: '1.2', display: 'block', color: '#7f8c8d'}}>Not yet trained<br/>in edge impulse</span>;
+  const gasDistributionData = useMemo(() => {
+    const map = {};
+    GAS_LABELS_D2.forEach((g) => (map[g] = 0));
+    inferences.forEach((rec) => {
+      if (map[rec.label] !== undefined) map[rec.label] += 1;
+    });
+    return GAS_LABELS_D2.map((gas) => ({
+      gas,
+      jumlah: map[gas],
+    }));
+  }, [inferences]);
 
-  const reversedTableData = data.slice().reverse();
-  const totalPages = Math.ceil(reversedTableData.length / ITEMS_PER_PAGE);
-  const indexOfLastItem = currentPage * ITEMS_PER_PAGE;
-  const indexOfFirstItem = indexOfLastItem - ITEMS_PER_PAGE;
-  const currentTableItems = reversedTableData.slice(indexOfFirstItem, indexOfLastItem);
+  // D4: Progres 10 state OTA aktif
+  const activeOta = useMemo(() => {
+    if (selectedDevice) {
+      const found = otaStatuses.find((o) => o.device_id === selectedDevice);
+      if (found) return found;
+    }
+    return otaStatuses[0] || null;
+  }, [otaStatuses, selectedDevice]);
 
-  return <main>
-    <div className="header-container">
-      <div>
-        <h1>E-Nose Coffee Dashboard</h1>
-        <p>ESP32-S3 → Rust Backend → Azure Cosmos DB → React</p>
-      </div>
-      <div style={{display: "flex", gap: "10px", alignItems: "center"}}>
-        <button 
-          onClick={() => setShowModal(true)}
-          style={{
-            background: "#8e44ad", 
-            color: "white", 
-            border: "none", 
-            padding: "8px 14px", 
-            borderRadius: "6px", 
-            cursor: "pointer", 
-            fontWeight: "bold",
-            display: "flex",
-            alignItems: "center",
-            gap: "6px"
-          }}
-        >
-          📤 Upload OTA
-        </button>
-
-        <div className="status-badge" style={{background: "#2980b9", color: "white"}}>
-          <span style={{fontSize: "14px", marginRight: "4px"}}>🔄</span>
-          Firmware: {fwVersion}
-        </div>
-        <div className="status-badge">
-          <span className={`status-dot ${isOnline ? 'online' : 'offline'}`}></span>
-          Backend: {backendStatus}
-        </div>
-        <div className="status-badge">
-          <span className={`status-dot ${dbStatus === 'Connected' ? 'online' : 'offline'}`}></span>
-          Cosmos DB: {dbStatus}
-        </div>
-      </div>
-    </div>
-
-    {/* MODAL DIALOG UPLOAD FIRMWARE */}
-    {showModal && (
-      <div style={{
-        position: "fixed", top: 0, left: 0, right: 0, bottom: 0,
-        backgroundColor: "rgba(0, 0, 0, 0.5)", display: "flex",
-        justifyContent: "center", alignItems: "center", zIndex: 1000
-      }}>
-        <div style={{
-          background: "white", padding: "25px", borderRadius: "10px",
-          width: "400px", boxShadow: "0 4px 15px rgba(0,0,0,0.2)"
-        }}>
-          <h3 style={{marginTop: 0, color: "#2c3e50"}}>Upload Firmware OTA (.bin)</h3>
-          <p style={{fontSize: "13px", color: "#7f8c8d"}}>
-            Pilih file binary baru hasil build dari Edge Impulse / PlatformIO.
+  return (
+    <main>
+      <header className="header-container">
+        <div>
+          <h1>E-Nose Kelas 5C — P2 / Dataset D2</h1>
+          <p>
+            Klasifikasi 6 Gas (Etanol, Etilena, Amonia, Asetaldehida, Aseton,
+            Toluena) &bull; Skema v1.0
           </p>
-
-          <form onSubmit={handleFirmwareUpload}>
-            <input 
-              type="file" 
-              accept=".bin" 
-              onChange={e => setSelectedFile(e.target.files[0])}
-              style={{marginBottom: "15px", width: "100%"}}
-            />
-
-            {uploadStatusMsg && (
-              <p style={{fontSize: "12px", fontWeight: "bold", color: uploadStatusMsg.startsWith("❌") ? "#c0392b" : "#27ae60"}}>
-                {uploadStatusMsg}
-              </p>
-            )}
-
-            <div style={{display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "20px"}}>
-              <button 
-                type="button" 
-                onClick={() => { setShowModal(false); setUploadStatusMsg(""); }}
-                disabled={isUploading}
-                style={{padding: "8px 15px", background: "#bdc3c7", border: "none", borderRadius: "5px", cursor: "pointer"}}
-              >
-                Batal
-              </button>
-              <button 
-                type="submit" 
-                disabled={isUploading}
-                style={{padding: "8px 15px", background: "#2980b9", color: "white", border: "none", borderRadius: "5px", cursor: "pointer", fontWeight: "bold"}}
-              >
-                {isUploading ? "Mengunggah..." : "Unggah & Trigger OTA"}
-              </button>
-            </div>
-          </form>
         </div>
-      </div>
-    )}
 
-    <div className="toolbar">
-      <select value={type} onChange={handleTypeChange}>
-        <option value="robusta">Robusta</option>
-        <option value="arabika">Arabika</option>
-        <option value="excelsa">Excelsa</option>
-      </select>
+        <div className="header-badges">
+          <button className="btn btn-teal" onClick={() => setShowModal(true)}>
+            Upload Firmware OTA (.bin)
+          </button>
 
-      <select value={status} onChange={handleStatusChange}>
-        <option value="Green Bean">Green Bean</option>
-        <option value="Roasted">Roasted</option>
-      </select>
-
-      <select value={batch} onChange={handleBatchChange}>
-        {[...Array(10)].map((_, i) => (
-          <option key={i + 1} value={i + 1}>
-            Batch {i + 1}
-          </option>
-        ))}
-        <option value="all">Total Batch</option>
-      </select>
-
-      <button className="export-pdf" onClick={exportPDF}>
-        📄 Export Validation PDF
-      </button>
-
-      <button className="export-csv" onClick={exportCSV}>
-        📊 Export Sensor CSV
-      </button>
-    </div>
-
-    <section className="cards">
-      <Card title="Total Data" value={data.length ?? 0} icon="📦" />
-      <Card title="Model Accuracy" value={accuracyDisplay} icon="🎯" />
-    </section>
-
-    <section className="panel">
-      <h2>Individual Sensor Trends (8 Gas + 2 Env)</h2>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '15px', marginTop: '15px' }}>
-        {sensorKeys.map((sensor, idx) => (
-          <div key={sensor} style={{ border: '1px solid #e0e6ed', padding: '10px', borderRadius: '8px', background: '#fafbfc', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-            <div>
-              <h4 style={{ margin: '0', textAlign: 'center', color: '#2c3e50', fontSize: '13px', fontWeight: 'bold' }}>{sensor}</h4>
-              <p style={{ margin: '3px 0 8px 0', textAlign: 'center', color: '#7f8c8d', fontSize: '10px', minHeight: '22px', lineHeight: '1.2' }}>
-                {sensorCompounds[sensor]}
-              </p>
-            </div>
-            <ResponsiveContainer width="100%" height={120}>
-              <LineChart data={chartData}>
-                <XAxis dataKey="n" hide />
-                <YAxis width={30} fontSize={10} tickFormatter={(tick) => Math.round(tick)} />
-                <Tooltip contentStyle={{ fontSize: '12px', padding: '5px' }} />
-                <Line type="monotone" dataKey={sensor} stroke={colors[idx]} strokeWidth={2} dot={false} isAnimationActive={false} />
-              </LineChart>
-            </ResponsiveContainer>
+          {/* D2: fw_version & slot_aktif */}
+          <div className="status-badge teal">
+            FW: {activeDeviceInfo.fw_version} | Slot: {activeDeviceInfo.slot_aktif}
           </div>
-        ))}
-      </div>
-    </section>
 
-    <section className="panel">
-      <h2>Combined Sensors Overview (Multichart)</h2>
-      <ResponsiveContainer width="100%" height={350}>
-        <LineChart data={chartData}>
-          <CartesianGrid strokeDasharray="3 3"/>
-          <XAxis dataKey="n"/>
-          <YAxis/>
-          <Tooltip/>
-          <Legend/>
-          {sensorKeys.map((sensor, idx) => (
-             <Line key={sensor} type="monotone" dataKey={sensor} stroke={colors[idx]} strokeWidth={2} dot={false} />
+          <div className="status-badge">
+            <span
+              className={`status-dot ${backendOnline ? "online" : "will"}`}
+            ></span>
+            API: {backendOnline ? "Online" : "Offline"}
+          </div>
+
+          <div className="status-badge">
+            <span
+              className={`status-dot ${
+                dbStatus === "Connected" ? "online" : "will"
+              }`}
+            ></span>
+            Cosmos DB: {dbStatus}
+          </div>
+        </div>
+      </header>
+
+      {/* Toolbar Filter */}
+      <section className="toolbar">
+        <select
+          value={selectedDevice}
+          onChange={(e) => setSelectedDevice(e.target.value)}
+        >
+          <option value="">Semua Perangkat ({devices.length})</option>
+          {devices.map((d) => (
+            <option key={d.device_id} value={d.device_id}>
+              {d.device_id} ({d.status})
+            </option>
           ))}
-        </LineChart>
-      </ResponsiveContainer>
-    </section>
+        </select>
 
-    <section className="panel">
-      <h2>Sampling Data & ML Classification</h2>
-      <div style={{overflowX: 'auto'}}>
+        <label className="toggle-label">
+          <input
+            type="checkbox"
+            checked={includeSynthetic}
+            onChange={(e) => setIncludeSynthetic(e.target.checked)}
+          />
+          Sertakan Data Sintetis (include_synthetic)
+        </label>
+
+        <button className="btn btn-slate" onClick={refreshAll}>
+          Muat Ulang Data
+        </button>
+      </section>
+
+      {/* D1 & D5: Ringkasan Status Perangkat (3 Status) & Penghitung Kesehatan Penerimaan */}
+      <section className="cards">
+        <div className="card emerald">
+          <div className="card-header">
+            <small>D1: Perangkat Online</small>
+            <span className="pill pill-online">online</span>
+          </div>
+          <strong>{deviceCounts.online}</strong>
+          <div className="subtext">Aktif mengirim telemetri</div>
+        </div>
+
+        <div className="card amber">
+          <div className="card-header">
+            <small>D1: Shutdown Terjadwal</small>
+            <span className="pill pill-shutdown">shutdown</span>
+          </div>
+          <strong>{deviceCounts.shutdown}</strong>
+          <div className="subtext">Berhenti normal</div>
+        </div>
+
+        <div className="card rose">
+          <div className="card-header">
+            <small>D1: LWT Will (Putus)</small>
+            <span className="pill pill-will">will</span>
+          </div>
+          <strong>{deviceCounts.will}</strong>
+          <div className="subtext">Koneksi terputus mendadak</div>
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <small>D5: Total Diterima</small>
+            <span className="pill pill-teal">ingest</span>
+          </div>
+          <strong>{ingestionHealth.total_received}</strong>
+          <div className="subtext">
+            Diterima: {ingestionHealth.accepted_count} | Dedup:{" "}
+            {ingestionHealth.deduplicated_count}
+          </div>
+        </div>
+
+        <div className="card amber">
+          <div className="card-header">
+            <small>D5: Fallback Waktu Server</small>
+            <span className="pill pill-amber">ts_sync=false</span>
+          </div>
+          <strong>{ingestionHealth.ts_fallback_count}</strong>
+          <div className="subtext">
+            Uptime API: {ingestionHealth.uptime_seconds}s
+          </div>
+        </div>
+
+        <div className="card rose">
+          <div className="card-header">
+            <small>D5: Dead Letter &amp; Alarm</small>
+            <span className="pill pill-rose">alert</span>
+          </div>
+          <strong>
+            {ingestionHealth.dead_letter_count} / {ingestionHealth.alarm_count}
+          </strong>
+          <div className="subtext">Ditolak (V1–V8) / Event Alarm</div>
+        </div>
+      </section>
+
+      {/* D3: Deret Waktu & Sebaran 6 Gas D2 */}
+      <section className="grid-2">
+        <div className="panel">
+          <h2>
+            <span>D3: Deret Waktu Skor Inferensi 6 Gas (%)</span>
+            <span className="pill pill-teal">{inferences.length} cuplikan</span>
+          </h2>
+          <ResponsiveContainer width="100%" height={290}>
+            <LineChart data={timeSeriesData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.15)" />
+              <XAxis dataKey="waktu" stroke="#94a3b8" fontSize={11} />
+              <YAxis domain={[0, 100]} stroke="#94a3b8" fontSize={11} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: "#0f172a",
+                  border: "1px solid rgba(148,163,184,0.25)",
+                  color: "#f1f5f9",
+                }}
+              />
+              <Legend />
+              {GAS_LABELS_D2.map((gas) => (
+                <Line
+                  key={gas}
+                  type="monotone"
+                  dataKey={gas}
+                  stroke={GAS_COLORS[gas]}
+                  strokeWidth={2}
+                  dot={false}
+                  isAnimationActive={false}
+                />
+              ))}
+            </LineChart>
+          </ResponsiveContainer>
+        </div>
+
+        <div className="panel">
+          <h2>
+            <span>D3: Sebaran Klasifikasi 6 Gas Dataset D2</span>
+            <span className="pill pill-emerald">P2 Klasifikasi</span>
+          </h2>
+          <ResponsiveContainer width="100%" height={290}>
+            <BarChart data={gasDistributionData}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.15)" />
+              <XAxis dataKey="gas" stroke="#94a3b8" fontSize={12} />
+              <YAxis allowDecimals={false} stroke="#94a3b8" fontSize={11} />
+              <Tooltip
+                contentStyle={{
+                  backgroundColor: "#0f172a",
+                  border: "1px solid rgba(148,163,184,0.25)",
+                  color: "#f1f5f9",
+                }}
+              />
+              <Bar dataKey="jumlah" radius={[6, 6, 0, 0]}>
+                {gasDistributionData.map((entry) => (
+                  <Cell key={entry.gas} fill={GAS_COLORS[entry.gas]} />
+                ))}
+              </Bar>
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      </section>
+
+      {/* D4: Progres 10 State OTA Resmi */}
+      <section className="panel">
+        <h2>
+          <span>D4: Progres 10 State OTA Resmi</span>
+          <span className="pill pill-teal">
+            {activeOta
+              ? `${activeOta.device_id} — ${activeOta.state} (${activeOta.progress_pct}%)`
+              : "Belum ada aktivitas OTA"}
+          </span>
+        </h2>
+
+        <div className="ota-stepper">
+          {OTA_OFFICIAL_STATES.map((st, idx) => {
+            const currentIdx = activeOta
+              ? OTA_OFFICIAL_STATES.indexOf(activeOta.state)
+              : -1;
+            let cls = "ota-step";
+            if (activeOta && activeOta.state === st) {
+              cls +=
+                st === "FAILED" || st === "ROLLBACK"
+                  ? " error"
+                  : st === "COMMITTED"
+                  ? " done"
+                  : " active";
+            } else if (currentIdx > idx && currentIdx <= 7) {
+              cls += " done";
+            }
+            return (
+              <div key={st} className={cls}>
+                {idx + 1}. {st}
+              </div>
+            );
+          })}
+        </div>
+
+        {otaRegistry.length > 0 && (
+          <div style={{ marginTop: "12px", overflowX: "auto" }}>
+            <table>
+              <thead>
+                <tr>
+                  <th>Versi</th>
+                  <th>File Firmware</th>
+                  <th>SHA-256</th>
+                  <th>Ukuran</th>
+                  <th>Diunggah</th>
+                </tr>
+              </thead>
+              <tbody>
+                {otaRegistry.map((reg) => (
+                  <tr key={reg.id}>
+                    <td>{reg.version}</td>
+                    <td>{reg.file_name}</td>
+                    <td style={{ fontFamily: "monospace" }}>
+                      {reg.sha256.slice(0, 16)}...
+                    </td>
+                    <td>{(reg.size_bytes / 1024).toFixed(1)} KB</td>
+                    <td>{new Date(reg.uploaded_at).toLocaleString("id-ID")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {/* D1 & D2: Tabel Inventaris Perangkat */}
+      <section className="panel">
+        <h2>
+          <span>D1 &amp; D2: Status Perangkat, Firmware &amp; Slot Aktif</span>
+          <span className="pill pill-teal">{devices.length} perangkat</span>
+        </h2>
         <table>
           <thead>
             <tr>
-              <th>Time</th>
-              <th>Temp</th>
-              <th>RH</th>
-              <th>MQ3</th>
-              <th>MQ6</th>
-              <th>MQ7</th>
-              <th>MQ135</th>
-              <th>TGS2600</th>
-              <th>TGS2602</th>
-              <th>TGS2611</th>
-              <th>TGS2620</th>
-              <th>Status Bean</th>
-              <th>Batch</th>
-              <th>Confidence</th>
+              <th>Device ID</th>
               <th>Status</th>
+              <th>fw_version</th>
+              <th>slot_aktif</th>
+              <th>Mode</th>
+              <th>Label Terakhir</th>
+              <th>ts_sync</th>
+              <th>Last Seen</th>
             </tr>
           </thead>
           <tbody>
-            {currentTableItems.map(x => {
-              const sensorData = x.data?.sensors ?? x.sensors ?? x.data ?? {};
-              const confScore = x.data?.confidence_score ?? x.confidence_score ?? sensorData.confidence_score;
-              const isAccurate = confScore !== undefined && confScore >= 90;
-              const currentStatusBean = x.data?.bean_status ?? x.bean_status ?? status;
-              const currentBatchInfo = x.data?.batch ?? x.batch ?? batch;
-              
-              return (
-                <tr key={x.id ?? Math.random()}>
-                  <td>{new Date(x.timestamp).toLocaleString()}</td>
-                  <td>{sensorData.temperature ?? 0}</td>
-                  <td>{sensorData.humidity ?? 0}</td>
-                  <td>{sensorData.mq3 ?? 0}</td>
-                  <td>{sensorData.mq6 ?? 0}</td>
-                  <td>{sensorData.mq7 ?? 0}</td>
-                  <td>{sensorData.mq135 ?? 0}</td>
-                  <td>{sensorData.tgs2600 ?? 0}</td>
-                  <td>{sensorData.tgs2602 ?? 0}</td>
-                  <td>{sensorData.tgs2611 ?? 0}</td>
-                  <td>{sensorData.tgs2620 ?? 0}</td>
-                  <td>{currentStatusBean}</td>
-                  <td>{currentBatchInfo === "all" ? "Mixed" : currentBatchInfo}</td>
-                  <td>{confScore !== undefined ? `${confScore}%` : "-"}</td>
+            {devices.length === 0 ? (
+              <tr>
+                <td colSpan="8" style={{ color: "#94a3b8" }}>
+                  Belum ada perangkat terdaftar.
+                </td>
+              </tr>
+            ) : (
+              devices.map((d) => (
+                <tr key={d.device_id}>
+                  <td>{d.device_id}</td>
                   <td>
-                    {confScore !== undefined 
-                      ? (isAccurate ? <strong style={{color: '#27ae60'}}>Accurate</strong> : <strong style={{color: '#c0392b'}}>Not Accurate</strong>) 
-                      : <span style={{color: '#7f8c8d'}}>Not Trained</span>}
+                    <span className={`pill pill-${d.status}`}>{d.status}</span>
                   </td>
+                  <td>{d.fw_version}</td>
+                  <td>{d.slot_aktif}</td>
+                  <td>{d.last_mode}</td>
+                  <td>
+                    {d.last_label || "-"}{" "}
+                    {d.last_confidence != null
+                      ? `(${(d.last_confidence * 100).toFixed(1)}%)`
+                      : ""}
+                  </td>
+                  <td>{d.ts_sync ? "Ya" : "Fallback Server"}</td>
+                  <td>{new Date(d.last_seen).toLocaleString("id-ID")}</td>
                 </tr>
-              );
-            })}
+              ))
+            )}
           </tbody>
         </table>
-      </div>
+      </section>
 
-      {totalPages > 1 && (
-        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '15px', marginTop: '20px' }}>
-          <button 
-            onClick={() => setCurrentPage(p => Math.max(1, p - 1))} 
-            disabled={currentPage === 1}
-            style={{ padding: '6px 12px', cursor: currentPage === 1 ? 'not-allowed' : 'pointer', background: currentPage === 1 ? '#ecf0f1' : '#3498db', color: currentPage === 1 ? '#95a5a6' : 'white', border: 'none', borderRadius: '4px', fontWeight: 'bold' }}
-          >
-            &laquo; Previous
-          </button>
-          
-          <span style={{ fontSize: '14px', fontWeight: 'bold', color: '#2c3e50' }}>
-            Page {currentPage} of {totalPages}
-          </span>
-          
-          <button 
-            onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))} 
-            disabled={currentPage === totalPages}
-            style={{ padding: '6px 12px', cursor: currentPage === totalPages ? 'not-allowed' : 'pointer', background: currentPage === totalPages ? '#ecf0f1' : '#3498db', color: currentPage === totalPages ? '#95a5a6' : 'white', border: 'none', borderRadius: '4px', fontWeight: 'bold' }}
-          >
-            Next &raquo;
-          </button>
+      {/* D6: Daftar Alarm & Dead Letter */}
+      <section className="grid-2">
+        <div className="panel">
+          <h2>
+            <span>D6: Daftar Alarm Terbaru</span>
+            <span className="pill pill-amber">{alarms.length} event</span>
+          </h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Waktu</th>
+                <th>Device</th>
+                <th>Severity</th>
+                <th>Kode</th>
+                <th>Pesan</th>
+              </tr>
+            </thead>
+            <tbody>
+              {alarms.length === 0 ? (
+                <tr>
+                  <td colSpan="5" style={{ color: "#94a3b8" }}>
+                    Tidak ada alarm aktif.
+                  </td>
+                </tr>
+              ) : (
+                alarms.map((a) => (
+                  <tr key={a.id}>
+                    <td>{new Date(a.ts).toLocaleTimeString("id-ID")}</td>
+                    <td>{a.device_id}</td>
+                    <td>
+                      <span
+                        className={`pill ${
+                          a.severity === "critical"
+                            ? "pill-rose"
+                            : a.severity === "warning"
+                            ? "pill-amber"
+                            : "pill-teal"
+                        }`}
+                      >
+                        {a.severity}
+                      </span>
+                    </td>
+                    <td>{a.code}</td>
+                    <td>{a.message}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="panel">
+          <h2>
+            <span>D6: Dead Letter Queue (Validasi V1–V8)</span>
+            <span className="pill pill-rose">{deadLetters.length} ditolak</span>
+          </h2>
+          <table>
+            <thead>
+              <tr>
+                <th>Waktu</th>
+                <th>Device</th>
+                <th>Aturan</th>
+                <th>Alasan</th>
+                <th>Bytes</th>
+              </tr>
+            </thead>
+            <tbody>
+              {deadLetters.length === 0 ? (
+                <tr>
+                  <td colSpan="5" style={{ color: "#94a3b8" }}>
+                    Belum ada muatan gagal validasi.
+                  </td>
+                </tr>
+              ) : (
+                deadLetters.map((dl) => (
+                  <tr key={dl.id}>
+                    <td>
+                      {new Date(dl.received_at).toLocaleTimeString("id-ID")}
+                    </td>
+                    <td>{dl.device_id}</td>
+                    <td>
+                      <span className="pill pill-rose">{dl.rule_code}</span>
+                    </td>
+                    <td>{dl.reason}</td>
+                    <td>{dl.raw_size_bytes}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Tabel Riwayat Telemetri Inferensi P2/D2 */}
+      <section className="panel">
+        <h2>
+          <span>Riwayat Telemetri Inferensi P2 / Dataset D2</span>
+          <span className="pill pill-teal">{inferences.length} baris</span>
+        </h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Waktu Efektif</th>
+              <th>Device ID</th>
+              <th>msg_id</th>
+              <th>Mode</th>
+              <th>Label (idx)</th>
+              <th>Confidence</th>
+              <th>Latensi (us)</th>
+              <th>FW / Slot</th>
+              <th>Synthetic</th>
+            </tr>
+          </thead>
+          <tbody>
+            {inferences.length === 0 ? (
+              <tr>
+                <td colSpan="9" style={{ color: "#94a3b8" }}>
+                  Belum ada data inferensi P2/D2.
+                </td>
+              </tr>
+            ) : (
+              inferences.slice(0, 50).map((rec) => (
+                <tr key={rec.id}>
+                  <td>{new Date(rec.ts_effective).toLocaleString("id-ID")}</td>
+                  <td>{rec.device_id}</td>
+                  <td>{rec.msg_id}</td>
+                  <td>{rec.mode}</td>
+                  <td>
+                    <strong style={{ color: GAS_COLORS[rec.label] || "#fff" }}>
+                      {rec.label}
+                    </strong>{" "}
+                    ({rec.label_idx})
+                  </td>
+                  <td>{(rec.confidence_max * 100).toFixed(1)}%</td>
+                  <td>{rec.payload?.latensi_inferensi_us ?? "-"}</td>
+                  <td>
+                    {rec.fw_version} / {rec.slot_aktif}
+                  </td>
+                  <td>{rec.synthetic ? "Ya" : "Tidak"}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </section>
+
+      {/* Modal Upload Firmware OTA */}
+      {showModal && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <h3 style={{ marginTop: 0 }}>Upload Firmware OTA (.bin)</h3>
+            <p style={{ fontSize: "13px", color: "#94a3b8" }}>
+              Unggah binary firmware ESP32-S3 ke Azure Blob &amp; catat SHA-256
+              ke OTA Registry.
+            </p>
+
+            <form onSubmit={handleFirmwareUpload}>
+              <input
+                type="text"
+                placeholder="Versi firmware (mis. v2.1.0)"
+                value={firmwareVersionInput}
+                onChange={(e) => setFirmwareVersionInput(e.target.value)}
+                style={{
+                  width: "100%",
+                  padding: "9px 12px",
+                  marginBottom: "10px",
+                  borderRadius: "8px",
+                  border: "1px solid rgba(148,163,184,0.25)",
+                  background: "#0f172a",
+                  color: "#f1f5f9",
+                }}
+              />
+              <input
+                type="file"
+                accept=".bin"
+                onChange={(e) => setSelectedFile(e.target.files[0])}
+                style={{ marginBottom: "14px", width: "100%" }}
+              />
+
+              {uploadStatusMsg && (
+                <p style={{ fontSize: "12px", color: "#2dd4bf" }}>
+                  {uploadStatusMsg}
+                </p>
+              )}
+
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-end",
+                  gap: "10px",
+                  marginTop: "16px",
+                }}
+              >
+                <button
+                  type="button"
+                  className="btn btn-slate"
+                  disabled={isUploading}
+                  onClick={() => {
+                    setShowModal(false);
+                    setUploadStatusMsg("");
+                  }}
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-teal"
+                  disabled={isUploading}
+                >
+                  {isUploading ? "Mengunggah..." : "Unggah Firmware"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
-    </section>
-  </main>
+    </main>
+  );
 }
 
-function Card({title, value, icon}) { 
-  return (
-    <div className="card">
-      <div className="card-header">
-        <small>{title}</small>
-        <span className="card-icon">{icon}</span>
-      </div>
-      <strong>{value}</strong>
-    </div>
-  ); 
-}
-
-createRoot(document.getElementById("root")).render(<App/>);
+createRoot(document.getElementById("root")).render(<App />);
