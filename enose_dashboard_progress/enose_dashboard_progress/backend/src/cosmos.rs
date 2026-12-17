@@ -53,14 +53,15 @@ impl CosmosRepo {
     pub async fn ping_count(&self) -> anyhow::Result<u64> {
         let mut pager = self
             .container
-            .query_items::<u64>(
-                "SELECT VALUE COUNT(1) FROM c",
+            .query_items::<Value>(
+                "SELECT TOP 1 c.id FROM c",
                 FeedScope::full_container(),
                 None,
             )
             .await?;
         if let Some(res) = pager.next().await {
-            Ok(res?)
+            let _ = res?;
+            Ok(1)
         } else {
             Ok(0)
         }
