@@ -127,12 +127,16 @@ pub struct InferencePayload {
     pub label: String,
     pub label_idx: usize,
     pub skor: Vec<f64>,
+    #[serde(default)]
     pub nilai: Option<f64>,
+    #[serde(default)]
     pub nilai_satuan: Option<String>,
     pub latensi_inferensi_us: u64,
+    #[serde(default)]
     pub sumber_cuplikan: String,
 }
 
+/// Format ternormalisasi untuk API (mendukung dokumen Cosmos DB bersarang `data.*` maupun flat)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InferenceRecord {
     pub id: String,
@@ -149,6 +153,10 @@ pub struct InferenceRecord {
     pub confidence_max: f64,
     pub fw_version: String,
     pub slot_aktif: String,
+    pub latensi_inferensi_us: u64,
+    #[serde(default)]
+    pub sumber_cuplikan: Option<String>,
+    pub skor: Vec<f64>,
     pub payload: InferencePayload,
 }
 
@@ -218,6 +226,16 @@ pub struct FirmwareRegistryItem {
     pub id: String,
     pub doc_type: String,
     pub version: String,
+    #[serde(default)]
+    pub version_code: Option<u32>,
+    #[serde(default)]
+    pub tenant: Option<String>,
+    #[serde(default)]
+    pub device_id: Option<String>,
+    #[serde(default)]
+    pub chunk_bytes: Option<u32>,
+    #[serde(default)]
+    pub timeout_ms: Option<u32>,
     pub file_name: String,
     pub sha256: String,
     pub size_bytes: u64,

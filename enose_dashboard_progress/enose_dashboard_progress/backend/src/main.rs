@@ -24,13 +24,7 @@ use models::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::HashSet,
-    env,
-    net::SocketAddr,
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::HashSet, env, net::SocketAddr, sync::Arc, time::Instant};
 use tokio::sync::{broadcast, Mutex};
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
@@ -40,7 +34,11 @@ type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Clone)]
 struct AppState {
-    repo: CosmosRepo,
+    repo: Option<CosmosRepo>,
+    cosmos_init_error: Option<String>,
+    database_name: String,
+    container_name: String,
+    dead_letter_container_name: String,
     tx: broadcast::Sender<String>,
     dedup_cache: Arc<Mutex<HashSet<(String, String)>>>,
     health: Arc<Mutex<IngestionHealth>>,
@@ -95,24 +93,52 @@ fn default_slot() -> String {
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
 
-    let endpoint = env::var("COSMOS_ENDPOINT")
-        .map_err(|_| anyhow::anyhow!("Environment variable COSMOS_ENDPOINT tidak ditemukan."))?;
-    let key = env::var("COSMOS_KEY")
-        .map_err(|_| anyhow::anyhow!("Environment variable COSMOS_KEY tidak ditemukan."))?;
     let database = env::var("COSMOS_DATABASE").unwrap_or_else(|_| "IoTDatabase".into());
     let container = env::var("COSMOS_CONTAINER").unwrap_or_else(|_| "TelemetryData".into());
+    let dead_letter_container =
+        env::var("COSMOS_DEAD_LETTER_CONTAINER").unwrap_or_else(|_| "DeadLetterData".into());
     let host = env::var("HOST").unwrap_or_else(|_| "0.0.0.0".into());
     let port: u16 = env::var("PORT").unwrap_or_else(|_| "8081".into()).parse()?;
 
-    let repo_result = CosmosRepo::new(endpoint, key, database, container).await;
-    match &repo_result {
-        Ok(_) => println!("[INFO] Database status: Connected (Azure Cosmos DB OK)"),
-        Err(e) => eprintln!("[ERROR] Database status: Disconnected / Error -> {}", e),
-    }
-    let repo = repo_result?;
+    let (repo, cosmos_init_error) =
+        match (env::var("COSMOS_ENDPOINT"), env::var("COSMOS_KEY")) {
+            (Ok(endpoint), Ok(key)) if !endpoint.trim().is_empty() && !key.trim().is_empty() => {
+                match CosmosRepo::new(
+                    endpoint,
+                    key,
+                    database.clone(),
+                    container.clone(),
+                    dead_letter_container.clone(),
+                )
+                .await
+                {
+                    Ok(r) => {
+                        println!("[INFO] Database status: Connected (Azure Cosmos DB OK)");
+                        (Some(r), None)
+                    }
+                    Err(e) => {
+                        let msg = format!("Gagal inisialisasi Azure Cosmos DB: {}", e);
+                        eprintln!("[ERROR] {}", msg);
+                        (None, Some(msg))
+                    }
+                }
+            }
+            _ => {
+                let msg =
+                    "Environment variable COSMOS_ENDPOINT atau COSMOS_KEY belum dikonfigurasi."
+                        .to_string();
+                eprintln!("[WARN] {}", msg);
+                (None, Some(msg))
+            }
+        };
+
     let (tx, _) = broadcast::channel(200);
     let state = Arc::new(AppState {
         repo,
+        cosmos_init_error,
+        database_name: database,
+        container_name: container,
+        dead_letter_container_name: dead_letter_container,
         tx,
         dedup_cache: Arc::new(Mutex::new(HashSet::new())),
         health: Arc::new(Mutex::new(IngestionHealth::default())),
@@ -120,8 +146,8 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let app = Router::new()
-        // Endpoint lama tetap dipertahankan
         .route("/api/health", get(health))
+        .route("/api/v1/health", get(health))
         .route("/api/sampling", post(create_sampling).get(get_sampling))
         .route("/api/statistics", get(statistics))
         .route("/api/firmware", post(upload_firmware))
@@ -146,15 +172,56 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "status": "ok",
-        "database": "Azure Cosmos DB (IoTDatabase)",
-        "container": "TelemetryData",
-        "db": "Connected",
-        "schema_version": "1.0",
-        "task": "P2/D2"
-    }))
+fn require_repo(state: &AppState) -> Result<&CosmosRepo, (StatusCode, String)> {
+    state.repo.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            state
+                .cosmos_init_error
+                .clone()
+                .unwrap_or_else(|| "Azure Cosmos DB belum terhubung".to_string()),
+        )
+    })
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    match &state.repo {
+        Some(repo) => match repo.ping_count().await {
+            Ok(doc_count) => Json(serde_json::json!({
+                "status": "ok",
+                "cosmos_connected": true,
+                "db": "Connected",
+                "document_count": doc_count,
+                "database": state.database_name,
+                "container": state.container_name,
+                "dead_letter_container": state.dead_letter_container_name,
+                "schema_version": "1.0",
+                "task": "P2/D2"
+            })),
+            Err(e) => Json(serde_json::json!({
+                "status": "degraded",
+                "cosmos_connected": false,
+                "db": "Disconnected",
+                "error": format!("Query Cosmos DB gagal: {}", e),
+                "database": state.database_name,
+                "container": state.container_name,
+                "dead_letter_container": state.dead_letter_container_name,
+                "schema_version": "1.0",
+                "task": "P2/D2"
+            })),
+        },
+        None => Json(serde_json::json!({
+            "status": "degraded",
+            "cosmos_connected": false,
+            "db": "Disconnected",
+            "error": state.cosmos_init_error.clone().unwrap_or_else(|| "Kredensial Cosmos DB tidak tersedia".into()),
+            "database": state.database_name,
+            "container": state.container_name,
+            "dead_letter_container": state.dead_letter_container_name,
+            "schema_version": "1.0",
+            "task": "P2/D2"
+        })),
+    }
 }
 
 async fn ingest_inference(
@@ -162,6 +229,19 @@ async fn ingest_inference(
     Path(device_id): Path<String>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, Json<serde_json::Value>)> {
+    let repo = match &state.repo {
+        Some(r) => r,
+        None => {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "message": state.cosmos_init_error.clone().unwrap_or_else(|| "Cosmos DB tidak terhubung".into())
+                })),
+            ));
+        }
+    };
+
     {
         let mut h = state.health.lock().await;
         h.total_received += 1;
@@ -185,7 +265,7 @@ async fn ingest_inference(
                 raw_payload: truncated,
             };
 
-            let _ = state.repo.create_doc(&clean_dev, &dl.id, &dl).await;
+            let _ = repo.create_dead_letter_doc(&clean_dev, &dl.id, &dl).await;
             {
                 let mut h = state.health.lock().await;
                 h.dead_letter_count += 1;
@@ -220,9 +300,7 @@ async fn ingest_inference(
     let is_dup = if is_dup_mem {
         true
     } else {
-        state
-            .repo
-            .exists_inference_msg(&dev_id, &msg_id)
+        repo.exists_inference_msg(&dev_id, &msg_id)
             .await
             .unwrap_or(false)
     };
@@ -257,10 +335,13 @@ async fn ingest_inference(
         confidence_max: validated.confidence_max,
         fw_version: validated.payload.fw_version.clone(),
         slot_aktif: validated.slot_aktif.clone(),
+        latensi_inferensi_us: validated.payload.latensi_inferensi_us,
+        sumber_cuplikan: Some(validated.payload.sumber_cuplikan.clone()),
+        skor: validated.payload.skor.clone(),
         payload: validated.payload.clone(),
     };
 
-    if let Err(e) = state.repo.create_doc(&dev_id, &record.id, &record).await {
+    if let Err(e) = repo.create_doc(&dev_id, &record.id, &record).await {
         return Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({
@@ -292,9 +373,8 @@ async fn ingest_inference(
         last_label: Some(validated.payload.label.clone()),
         last_confidence: Some(validated.confidence_max),
     };
-    let _ = state.repo.upsert_doc(&dev_id, &dev_state.id, &dev_state).await;
+    let _ = repo.upsert_doc(&dev_id, &dev_state.id, &dev_state).await;
 
-    // Evaluasi alarm otomatis
     let mut new_alarms: Vec<AlarmEvent> = Vec::new();
     if validated.confidence_max < 0.60 {
         new_alarms.push(AlarmEvent {
@@ -344,7 +424,7 @@ async fn ingest_inference(
     }
 
     for alarm in &new_alarms {
-        let _ = state.repo.create_doc(&dev_id, &alarm.id, alarm).await;
+        let _ = repo.create_doc(&dev_id, &alarm.id, alarm).await;
     }
 
     {
@@ -384,6 +464,7 @@ async fn get_inference_telemetry(
     State(state): State<Arc<AppState>>,
     Query(q): Query<InferenceQuery>,
 ) -> Result<Json<Vec<InferenceRecord>>, (StatusCode, String)> {
+    let repo = require_repo(&state)?;
     let clean_dev = match q.device_id.as_deref() {
         Some(d) if !d.trim().is_empty() => Some(
             sanitize_allowlist(d, false)
@@ -392,8 +473,7 @@ async fn get_inference_telemetry(
         _ => None,
     };
     let limit = q.limit.unwrap_or(200);
-    let items = state
-        .repo
+    let items = repo
         .list_inference(q.include_synthetic, clean_dev.as_deref(), limit)
         .await
         .map_err(internal_error)?;
@@ -403,7 +483,8 @@ async fn get_inference_telemetry(
 async fn get_devices(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<DeviceState>>, (StatusCode, String)> {
-    let items = state.repo.list_devices().await.map_err(internal_error)?;
+    let repo = require_repo(&state)?;
+    let items = repo.list_devices().await.map_err(internal_error)?;
     Ok(Json(items))
 }
 
@@ -412,6 +493,7 @@ async fn update_device_status(
     Path(device_id): Path<String>,
     Json(body): Json<DeviceStatusUpdate>,
 ) -> Result<Json<DeviceState>, (StatusCode, String)> {
+    let repo = require_repo(&state)?;
     let clean_dev = sanitize_allowlist(&device_id, false)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("device_id {}", e)))?;
     let status_norm = body.status.trim().to_lowercase();
@@ -438,9 +520,7 @@ async fn update_device_status(
         last_confidence: None,
     };
 
-    state
-        .repo
-        .upsert_doc(&clean_dev, &dev_state.id, &dev_state)
+    repo.upsert_doc(&clean_dev, &dev_state.id, &dev_state)
         .await
         .map_err(internal_error)?;
 
@@ -458,7 +538,7 @@ async fn update_device_status(
             label: None,
             acknowledged: false,
         };
-        let _ = state.repo.create_doc(&clean_dev, &alarm.id, &alarm).await;
+        let _ = repo.create_doc(&clean_dev, &alarm.id, &alarm).await;
         let mut h = state.health.lock().await;
         h.alarm_count += 1;
     }
@@ -469,6 +549,22 @@ async fn update_device_status(
 async fn get_ingestion_health(State(state): State<Arc<AppState>>) -> Json<IngestionHealth> {
     let mut h = state.health.lock().await.clone();
     h.uptime_seconds = state.started_at.elapsed().as_secs();
+
+    // Jika baru restart & belum ada ingest langsung lewat API, hitung ringkasan dari Cosmos DB
+    if h.total_received == 0 {
+        if let Some(repo) = &state.repo {
+            let inf_list = repo.list_inference(true, None, 500).await.unwrap_or_default();
+            let dl_list = repo.list_dead_letters(500).await.unwrap_or_default();
+            let alarm_list = repo.list_alarms(500).await.unwrap_or_default();
+            h.accepted_count = inf_list.len() as u64;
+            h.dead_letter_count = dl_list.len() as u64;
+            h.total_received = h.accepted_count + h.dead_letter_count;
+            h.ts_fallback_count = inf_list.iter().filter(|x| x.ts_fallback_used).count() as u64;
+            h.alarm_count = alarm_list.len() as u64;
+            h.last_ingest_at = inf_list.first().map(|x| x.ts_effective);
+        }
+    }
+
     Json(h)
 }
 
@@ -476,8 +572,8 @@ async fn get_dead_letters(
     State(state): State<Arc<AppState>>,
     Query(q): Query<LimitQuery>,
 ) -> Result<Json<Vec<DeadLetterRecord>>, (StatusCode, String)> {
-    let items = state
-        .repo
+    let repo = require_repo(&state)?;
+    let items = repo
         .list_dead_letters(q.limit.unwrap_or(100))
         .await
         .map_err(internal_error)?;
@@ -488,8 +584,8 @@ async fn get_alarms(
     State(state): State<Arc<AppState>>,
     Query(q): Query<LimitQuery>,
 ) -> Result<Json<Vec<AlarmEvent>>, (StatusCode, String)> {
-    let items = state
-        .repo
+    let repo = require_repo(&state)?;
+    let items = repo
         .list_alarms(q.limit.unwrap_or(100))
         .await
         .map_err(internal_error)?;
@@ -499,7 +595,8 @@ async fn get_alarms(
 async fn get_ota_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<OtaStatusRecord>>, (StatusCode, String)> {
-    let items = state.repo.list_ota_status().await.map_err(internal_error)?;
+    let repo = require_repo(&state)?;
+    let items = repo.list_ota_status().await.map_err(internal_error)?;
     Ok(Json(items))
 }
 
@@ -507,6 +604,7 @@ async fn post_ota_status(
     State(state): State<Arc<AppState>>,
     Json(body): Json<OtaStatusUpdate>,
 ) -> Result<Json<OtaStatusRecord>, (StatusCode, String)> {
+    let repo = require_repo(&state)?;
     let clean_dev = sanitize_allowlist(&body.device_id, false)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("device_id {}", e)))?;
     let state_upper = body.state.trim().to_uppercase();
@@ -530,9 +628,7 @@ async fn post_ota_status(
         updated_at: Utc::now(),
     };
 
-    state
-        .repo
-        .upsert_doc(&clean_dev, &rec.id, &rec)
+    repo.upsert_doc(&clean_dev, &rec.id, &rec)
         .await
         .map_err(internal_error)?;
 
@@ -549,15 +645,11 @@ async fn post_ota_status(
 async fn get_ota_registry(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<FirmwareRegistryItem>>, (StatusCode, String)> {
-    let items = state
-        .repo
-        .list_ota_registry()
-        .await
-        .map_err(internal_error)?;
+    let repo = require_repo(&state)?;
+    let items = repo.list_ota_registry().await.map_err(internal_error)?;
     Ok(Json(items))
 }
 
-// Fungsi pembantu pembuat SharedKey Authorization untuk Azure Blob Storage
 fn generate_azure_shared_key_auth(
     account: &str,
     key_base64: &str,
@@ -593,21 +685,59 @@ async fn upload_firmware(
     let mut file_name = String::new();
     let mut file_bytes = Vec::new();
     let mut version_input: Option<String> = None;
+    let mut version_code_input: Option<u32> = None;
+    let mut tenant_input: Option<String> = None;
+    let mut device_id_input: Option<String> = None;
+    let mut chunk_bytes_input: Option<u32> = None;
+    let mut timeout_ms_input: Option<u32> = None;
 
     while let Ok(Some(field)) = multipart.next_field().await {
-        if field.name() == Some("firmware") || field.name() == Some("file") {
-            if let Some(name) = field.file_name() {
-                file_name = name.to_string();
-            }
-            if let Ok(data) = field.bytes().await {
-                file_bytes = data.to_vec();
-            }
-        } else if field.name() == Some("version") {
-            if let Ok(txt) = field.text().await {
-                if !txt.trim().is_empty() {
-                    version_input = Some(txt.trim().to_string());
+        match field.name() {
+            Some("firmware") | Some("file") => {
+                if let Some(name) = field.file_name() {
+                    file_name = name.to_string();
+                }
+                if let Ok(data) = field.bytes().await {
+                    file_bytes = data.to_vec();
                 }
             }
+            Some("version") => {
+                if let Ok(txt) = field.text().await {
+                    if !txt.trim().is_empty() {
+                        version_input = Some(txt.trim().to_string());
+                    }
+                }
+            }
+            Some("version_code") => {
+                if let Ok(txt) = field.text().await {
+                    version_code_input = txt.trim().parse::<u32>().ok();
+                }
+            }
+            Some("tenant") => {
+                if let Ok(txt) = field.text().await {
+                    if !txt.trim().is_empty() {
+                        tenant_input = Some(txt.trim().to_string());
+                    }
+                }
+            }
+            Some("device_id") => {
+                if let Ok(txt) = field.text().await {
+                    if !txt.trim().is_empty() {
+                        device_id_input = Some(txt.trim().to_string());
+                    }
+                }
+            }
+            Some("chunk_bytes") => {
+                if let Ok(txt) = field.text().await {
+                    chunk_bytes_input = txt.trim().parse::<u32>().ok();
+                }
+            }
+            Some("timeout_ms") => {
+                if let Ok(txt) = field.text().await {
+                    timeout_ms_input = txt.trim().parse::<u32>().ok();
+                }
+            }
+            _ => {}
         }
     }
 
@@ -712,10 +842,18 @@ async fn upload_firmware(
         })?;
 
     if res.status().is_success() {
+        let ver_str = version_input
+            .clone()
+            .unwrap_or_else(|| file_name.trim_end_matches(".bin").to_string());
         let reg_item = FirmwareRegistryItem {
             id: Uuid::new_v4().to_string(),
             doc_type: "firmware_registry".to_string(),
-            version: version_input.unwrap_or_else(|| file_name.trim_end_matches(".bin").to_string()),
+            version: ver_str.clone(),
+            version_code: version_code_input,
+            tenant: tenant_input,
+            device_id: device_id_input.clone(),
+            chunk_bytes: chunk_bytes_input,
+            timeout_ms: timeout_ms_input,
             file_name: file_name.clone(),
             sha256: sha256_hex.clone(),
             size_bytes,
@@ -724,10 +862,26 @@ async fn upload_firmware(
             uploaded_at: Utc::now(),
             active: true,
         };
-        let _ = state
-            .repo
-            .create_doc("ota-registry", &reg_item.id, &reg_item)
-            .await;
+        if let Some(repo) = &state.repo {
+            let _ = repo
+                .create_doc("ota-registry", &reg_item.id, &reg_item)
+                .await;
+            if let Some(target_dev) = device_id_input {
+                let ota_rec = OtaStatusRecord {
+                    id: format!("ota-{}", target_dev),
+                    doc_type: "ota_status".to_string(),
+                    device_id: target_dev.clone(),
+                    state: "AVAILABLE".to_string(),
+                    target_version: ver_str,
+                    current_version: "v1.0.0".to_string(),
+                    slot_aktif: "ota_0".to_string(),
+                    progress_pct: 10,
+                    message: format!("Kampanye OTA {} siap diunduh", file_name),
+                    updated_at: Utc::now(),
+                };
+                let _ = repo.upsert_doc(&target_dev, &ota_rec.id, &ota_rec).await;
+            }
+        }
 
         Ok(Json(serde_json::json!({
             "status": "success",
@@ -789,15 +943,12 @@ async fn get_sampling(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SamplingQuery>,
 ) -> Result<Json<Vec<Sampling>>, (StatusCode, String)> {
+    let repo = require_repo(&state)?;
     let coffee_type = params
         .coffee_type
         .unwrap_or_else(|| "robusta".into())
         .to_lowercase();
-    let items = state
-        .repo
-        .list_by_type(&coffee_type)
-        .await
-        .map_err(internal_error)?;
+    let items = repo.list_by_type(&coffee_type).await.map_err(internal_error)?;
     Ok(Json(items))
 }
 
@@ -805,15 +956,12 @@ async fn statistics(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SamplingQuery>,
 ) -> Result<Json<Statistics>, (StatusCode, String)> {
+    let repo = require_repo(&state)?;
     let coffee_type = params
         .coffee_type
         .unwrap_or_else(|| "robusta".into())
         .to_lowercase();
-    let items = state
-        .repo
-        .list_by_type(&coffee_type)
-        .await
-        .map_err(internal_error)?;
+    let items = repo.list_by_type(&coffee_type).await.map_err(internal_error)?;
     let count = items.len();
 
     if count == 0 {
