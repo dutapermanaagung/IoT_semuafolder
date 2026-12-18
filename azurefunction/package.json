@@ -7,8 +7,11 @@
     "test": "echo \"No tests yet...\""
   },
   "dependencies": {
+    "@azure/cosmos": "^4.10.4",
     "@azure/functions": "^4.0.0",
     "@azure/storage-blob": "^12.34.0",
+    "azure-iot-device": "^1.18.4",
+    "azure-iot-device-mqtt": "^1.16.4",
     "azure-iothub": "^1.16.6"
   },
   "main": "src/{index.js,functions/*.js}"
