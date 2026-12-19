@@ -1,0 +1,2 @@
+id,doc_type,device_id,timestamp,topic_source,expected_schema_version,reason,detail
+dlq_20261217_211413_e6d1cbfd,dead_letter,esp32s3-device-01,2026-12-17T21:14:13.756+07:00,telemetry/inference,1.0,versi_tidak_dikenal,"Diterima schema_version=0.9, diharapkan=1.0"
