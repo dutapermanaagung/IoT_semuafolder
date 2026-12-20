@@ -102,6 +102,9 @@ function App() {
   const [otaVersionCode, setOtaVersionCode] = useState("10100");
   const [otaChunkBytes, setOtaChunkBytes] = useState("1024");
   const [otaTimeoutMs, setOtaTimeoutMs] = useState("300000");
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [uploadStatusMsg, setUploadStatusMsg] = useState("");
 
   async function fetchJson(url) {
     const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
@@ -824,10 +827,10 @@ function App() {
                           <td>
                             <span
                               className={`badge ${a.severity === "critical"
-                                  ? "badge-rose"
-                                  : a.severity === "warning"
-                                    ? "badge-amber"
-                                    : "badge-teal"
+                                ? "badge-rose"
+                                : a.severity === "warning"
+                                  ? "badge-amber"
+                                  : "badge-teal"
                                 }`}
                             >
                               {a.severity}
@@ -1040,12 +1043,12 @@ function App() {
                           <td>
                             <span
                               className={`badge ${o.state === "CONFIRMED" || o.state === "COMMITTED"
-                                  ? "badge-emerald"
-                                  : o.state === "FAILED" ||
-                                    o.state === "ROLLED_BACK" ||
-                                    o.state === "ROLLBACK"
-                                    ? "badge-rose"
-                                    : "badge-amber"
+                                ? "badge-emerald"
+                                : o.state === "FAILED" ||
+                                  o.state === "ROLLED_BACK" ||
+                                  o.state === "ROLLBACK"
+                                  ? "badge-rose"
+                                  : "badge-amber"
                                 }`}
                             >
                               {o.state}
