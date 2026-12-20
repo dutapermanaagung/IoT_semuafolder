@@ -276,13 +276,96 @@ impl CosmosRepo {
         Ok(items)
     }
 
-    pub async fn list_ota_status(&self) -> anyhow::Result<Vec<OtaStatusRecord>> {
-        let query = "SELECT * FROM c WHERE c.doc_type = 'ota_status'";
-        let mut items = self.query_list::<OtaStatusRecord>(query).await?;
-        items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-        Ok(items)
-    }
+   pub async fn list_ota_status(&self) -> anyhow::Result<Vec<OtaStatusRecord>> {
+        // Ganti &self.dead_letter_container jika nama field di struct CosmosRepo berbeda
+        let query = "SELECT * FROM c WHERE c.doc_type = 'ota_campaign' AND c.campaign_id != 'none'";
+        let items: Vec<serde_json::Value> = self
+            .query_container_list(&self.dead_letter_container, query)
+            .await?;
 
+        let mut latest_by_device: std::collections::HashMap<String, OtaStatusRecord> =
+            std::collections::HashMap::new();
+
+        for doc in items {
+            let device_id = doc
+                .get("device_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            if device_id.is_empty() {
+                continue;
+            }
+
+            let updated_at = doc
+                .get("updated_at")
+                .and_then(|v| v.as_str())
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .unwrap_or_else(chrono::Utc::now);
+
+            let state = doc
+                .get("state")
+                .and_then(|v| v.as_str())
+                .unwrap_or("IDLE")
+                .to_string();
+
+            let progress_pct = doc
+                .get("progress_pct")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+                .min(100) as u8;
+
+            let target_version = doc
+                .get("fw_version_sasaran")
+                .or_else(|| doc.get("fw_version"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("v1.0.0")
+                .to_string();
+
+            let current_version = doc
+                .get("fw_version_berjalan")
+                .and_then(|v| v.as_str())
+                .unwrap_or("v1.0.0")
+                .to_string();
+
+            let slot_aktif = doc
+                .get("slot_aktif")
+                .and_then(|v| v.as_str())
+                .unwrap_or("A")
+                .to_string();
+
+            let message = doc
+                .get("error_reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let record = OtaStatusRecord {
+                id: doc.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                doc_type: "ota_status".to_string(),
+                device_id: device_id.clone(),
+                state,
+                target_version,
+                current_version,
+                slot_aktif,
+                progress_pct,
+                message,
+                updated_at,
+            };
+
+            let should_replace = match latest_by_device.get(&device_id) {
+                Some(existing) => updated_at > existing.updated_at,
+                None => true,
+            };
+            if should_replace {
+                latest_by_device.insert(device_id, record);
+            }
+        }
+
+        let mut result: Vec<OtaStatusRecord> = latest_by_device.into_values().collect();
+        result.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        Ok(result)
+    }
     pub async fn list_ota_registry(&self) -> anyhow::Result<Vec<FirmwareRegistryItem>> {
         let query = "SELECT * FROM c WHERE c.doc_type = 'firmware_registry'";
         let mut items = self.query_list::<FirmwareRegistryItem>(query).await?;
