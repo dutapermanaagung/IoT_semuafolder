@@ -1,9 +1,2 @@
-# campaign_id: ota-1797755449607 (SUCCEEDED)
-# y t_start_s t_end_s code state
-1 0.000 22.113 1 "OFFERED"
-1 22.113 59.885 2 "DOWNLOADING"
-1 59.885 60.138 3 "VERIFYING"
-1 60.138 60.285 4 "READY_TO_BOOT"
-1 60.285 67.871 5 "REBOOTING"
-1 67.871 67.999 6 "SELF_TEST"
-1 67.999 68.999 7 "CONFIRMED"
+# idx device_id state_code progress_pct
+1 esp32s3-device-01 -1 10

@@ -1,0 +1,38 @@
+{
+  "periode_awal": "2026-12-01",
+  "periode_akhir": "2026-12-20",
+  "waktu_bangkit": "2026-12-20T12:20:09.275777+00:00",
+  "versi_pembangkit": "1.0.0",
+  "jumlah_perangkat": 1,
+  "baris_masuk": 251,
+  "baris_dikecualikan": 217,
+  "penerimaan": {
+    "diterima": 251,
+    "ditolak": 500,
+    "duplikat": 0,
+    "laju_penolakan_pct": 66.58
+  },
+  "ketersediaan": {
+    "persen_daring_rata2": 0.0,
+    "episode_luring": 1
+  },
+  "latensi_ms": {
+    "median": 0.347,
+    "p95": 0.3735,
+    "maks": 4.5
+  },
+  "ota": {
+    "sasaran": 1,
+    "berhasil": 0,
+    "gagal": 0,
+    "rollback": 0
+  },
+  "inferensi_per_label": {
+    "asetaldehida": 42,
+    "aseton": 83,
+    "amonia": 9,
+    "toluena": 75,
+    "etilena": 33,
+    "etanol": 9
+  }
+}

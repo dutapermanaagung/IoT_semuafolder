@@ -40,14 +40,14 @@ const GAS_COLORS = {
 
 const OTA_OFFICIAL_STATES = [
   "IDLE",
-  "AVAILABLE",
+  "OFFERED",
   "DOWNLOADING",
-  "VERIFYING_SHA256",
-  "FLASHING",
+  "VERIFYING",
+  "READY_TO_BOOT",
   "REBOOTING",
-  "PENDING_VERIFY",
-  "COMMITTED",
-  "ROLLBACK",
+  "SELF_TEST",
+  "CONFIRMED",
+  "ROLLED_BACK",
   "FAILED",
 ];
 
@@ -96,12 +96,12 @@ function App() {
   const ITEMS_PER_PAGE = 25;
 
   // Form Kampanye OTA
-  const [otaTenant, setOtaTenant] = useState("kelas-5c");
+  const [otaTenant, setOtaTenant] = useState("kel14");
   const [otaDeviceId, setOtaDeviceId] = useState("esp32s3-device-01");
   const [otaVersion, setOtaVersion] = useState("v1.1.0");
-  const [otaVersionCode, setOtaVersionCode] = useState("2");
-  const [otaChunkBytes, setOtaChunkBytes] = useState("4096");
-  const [otaTimeoutMs, setOtaTimeoutMs] = useState("15000");
+  const [otaVersionCode, setOtaVersionCode] = useState("10100");
+  const [otaChunkBytes, setOtaChunkBytes] = useState("1024");
+  const [otaTimeoutMs, setOtaTimeoutMs] = useState("300000");
   const [selectedFile, setSelectedFile] = useState(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadStatusMsg, setUploadStatusMsg] = useState("");
@@ -214,8 +214,7 @@ function App() {
   }, [devices, selectedDevice]);
 
   const timeSeriesData = useMemo(() => {
-    return filteredInferences
-      .slice(0, 60)
+    return [...filteredInferences]
       .reverse()
       .map((rec, i) => {
         const skor = rec.skor || rec.payload?.skor || [0, 0, 0, 0, 0, 0];
@@ -230,6 +229,16 @@ function App() {
           toluena: Number(((skor[5] || 0) * 100).toFixed(1)),
         };
       });
+  }, [filteredInferences]);
+
+  const avgScores = useMemo(() => {
+    if (filteredInferences.length === 0) return [0, 0, 0, 0, 0, 0];
+    const sums = [0, 0, 0, 0, 0, 0];
+    filteredInferences.forEach((rec) => {
+      const s = rec.skor || rec.payload?.skor || [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < 6; i++) sums[i] += Number(s[i] || 0);
+    });
+    return sums.map((v) => v / filteredInferences.length);
   }, [filteredInferences]);
 
   const totalPages = Math.max(
@@ -297,8 +306,7 @@ function App() {
       23
     );
     pdf.text(
-      `Total Data: ${filteredInferences.length} | Cosmos DB: ${
-        cosmosConnected ? "Connected" : "Disconnected"
+      `Total Data: ${filteredInferences.length} | Cosmos DB: ${cosmosConnected ? "Connected" : "Disconnected"
       }`,
       14,
       29
@@ -579,6 +587,42 @@ function App() {
                 </LineChart>
               </ResponsiveContainer>
             </section>
+            <section className="grid-2" style={{ marginTop: "16px" }}>
+              {GAS_LABELS_D2.map((gas) => (
+                <div className="panel" key={gas}>
+                  <div className="panel-header">
+                    <h3 style={{ textTransform: "capitalize" }}>
+                      Deret Waktu: {gas} (%)
+                    </h3>
+                    <span
+                      className="badge"
+                      style={{
+                        backgroundColor: `${GAS_COLORS[gas]}1a`,
+                        color: GAS_COLORS[gas],
+                      }}
+                    >
+                      {timeSeriesData.length} cuplikan
+                    </span>
+                  </div>
+                  <ResponsiveContainer width="100%" height={200}>
+                    <LineChart data={timeSeriesData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="waktu" stroke="#64748b" fontSize={10} />
+                      <YAxis domain={[0, 100]} stroke="#64748b" fontSize={10} />
+                      <Tooltip />
+                      <Line
+                        type="monotone"
+                        dataKey={gas}
+                        stroke={GAS_COLORS[gas]}
+                        strokeWidth={2}
+                        dot={false}
+                        isAnimationActive={false}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              ))}
+            </section>
           </>
         )}
 
@@ -703,6 +747,39 @@ function App() {
                 </div>
               </div>
             </section>
+            <section className="panel" style={{ marginTop: "16px" }}>
+              <div className="panel-header">
+                <h3>Rata-rata Skor Probabilitas 6 Gas (Seluruh Data Tampil)</h3>
+                <span className="badge badge-teal">
+                  {filteredInferences.length} sampel
+                </span>
+              </div>
+
+              <div className="gas-bars">
+                {GAS_LABELS_D2.map((gas, idx) => {
+                  const pct = Number(((avgScores[idx] || 0) * 100).toFixed(1));
+                  return (
+                    <div className="gas-bar-row" key={gas}>
+                      <strong style={{ textTransform: "capitalize" }}>
+                        {gas}
+                      </strong>
+                      <div className="gas-bar-track">
+                        <div
+                          className="gas-bar-fill"
+                          style={{
+                            width: `${Math.min(100, pct)}%`,
+                            backgroundColor: GAS_COLORS[gas],
+                          }}
+                        ></div>
+                      </div>
+                      <span style={{ textAlign: "right", fontWeight: 600 }}>
+                        {pct}%
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
           </>
         )}
 
@@ -823,17 +900,16 @@ function App() {
                     ) : (
                       alarms.map((a) => (
                         <tr key={a.id}>
-                          <td>{new Date(a.ts).toLocaleTimeString("id-ID")}</td>
+                          <td>{new Date(a.ts).toLocaleString("id-ID")}</td>
                           <td>{a.device_id}</td>
                           <td>
                             <span
-                              className={`badge ${
-                                a.severity === "critical"
-                                  ? "badge-rose"
-                                  : a.severity === "warning"
+                              className={`badge ${a.severity === "critical"
+                                ? "badge-rose"
+                                : a.severity === "warning"
                                   ? "badge-amber"
                                   : "badge-teal"
-                              }`}
+                                }`}
                             >
                               {a.severity}
                             </span>
@@ -875,7 +951,7 @@ function App() {
                       deadLetters.map((dl) => (
                         <tr key={dl.id}>
                           <td>
-                            {new Date(dl.received_at).toLocaleTimeString(
+                            {new Date(dl.received_at).toLocaleString(
                               "id-ID"
                             )}
                           </td>
@@ -1033,31 +1109,39 @@ function App() {
                       </td>
                     </tr>
                   ) : (
-                    otaStatuses.map((o) => (
-                      <tr key={o.id}>
-                        <td>{o.device_id}</td>
-                        <td>
-                          <span
-                            className={`badge ${
-                              o.state === "COMMITTED"
+                    otaStatuses.map((o) => {
+                      const progress =
+                        o.chunk_total > 0
+                          ? `${Math.round(((o.chunk_diterima || 0) / o.chunk_total) * 100)}% (${o.chunk_diterima || 0}/${o.chunk_total})`
+                          : `${o.progress_pct ?? 0}%`;
+
+                      return (
+                        <tr key={o.id}>
+                          <td>{o.device_id}</td>
+                          <td>
+                            <span
+                              className={`badge ${o.state === "CONFIRMED" || o.state === "COMMITTED"
                                 ? "badge-emerald"
-                                : o.state === "FAILED" || o.state === "ROLLBACK"
-                                ? "badge-rose"
-                                : "badge-amber"
-                            }`}
-                          >
-                            {o.state}
-                          </span>
-                        </td>
-                        <td>{o.progress_pct}%</td>
-                        <td>{o.target_version}</td>
-                        <td>{o.current_version}</td>
-                        <td>{o.slot_aktif}</td>
-                        <td>
-                          {new Date(o.updated_at).toLocaleString("id-ID")}
-                        </td>
-                      </tr>
-                    ))
+                                : o.state === "FAILED" ||
+                                  o.state === "ROLLED_BACK" ||
+                                  o.state === "ROLLBACK"
+                                  ? "badge-rose"
+                                  : "badge-amber"
+                                }`}
+                            >
+                              {o.state}
+                            </span>
+                          </td>
+                          <td>{progress}</td>
+                          <td>{o.fw_version_sasaran || o.target_version || "-"}</td>
+                          <td>{o.fw_version_berjalan || o.current_version || "-"}</td>
+                          <td>{o.slot_aktif || "-"}</td>
+                          <td>
+                            {new Date(o.updated_at).toLocaleString("id-ID")}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>

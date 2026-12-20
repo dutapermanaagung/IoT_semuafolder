@@ -1,48 +1,47 @@
 #!/usr/bin/env bash
-# Pemakaian: bash jalankan.sh <awal> <akhir>
-# Contoh:    bash jalankan.sh 2026-12-01 2026-12-20
 set -euo pipefail
 
-AWAL="${1:?periode awal wajib diisi (YYYY-MM-DD)}"
-AKHIR="${2:?periode akhir wajib diisi (YYYY-MM-DD)}"
-KERJA="$(mktemp -d)"
-trap 'rm -rf "$KERJA"' EXIT
-
-# Gunakan python dari .venv jika ada, jika tidak pakai python Windows
-if [[ -f ".venv/Scripts/python.exe" ]]; then
-  PY=".venv/Scripts/python.exe"
-elif [[ -f "../.venv/Scripts/python.exe" ]]; then
-  PY="../.venv/Scripts/python.exe"
-elif command -v python >/dev/null 2>&1; then
-  PY="python"
-else
-  PY="python3"
+if [ $# -ne 2 ]; then
+  echo "Penggunaan: ./jalankan.sh <tanggal_awal_ISO> <tanggal_akhir_ISO>"
+  echo "Contoh:     ./jalankan.sh 2026-12-01 2026-12-20"
+  exit 1
 fi
 
-# Pastikan gnuplot terbaca jika terpasang di lokasi standar Windows
-export PATH="$PATH:/c/Program Files/gnuplot/bin"
+AWAL="$1"
+AKHIR="$2"
+TGL_AKHIR=$(echo "$AKHIR" | tr -d '-')
+BASE_DIR="$(cd "$(dirname "$0")" && pwd)"
+OUT_DIR="$(cd "$BASE_DIR/.." && pwd)/hasil"
 
-mkdir -p dat gbr hasil
+mkdir -p "$BASE_DIR/dat" "$BASE_DIR/gbr" "$OUT_DIR"
 
-"$PY" tools/agregasi.py --dari "$AWAL" --sampai "$AKHIR" --out-dir dat
-"$PY" tools/statistik.py --in-dir dat --out hasil/stat_2.json
-sha256sum hasil/stat_2.json > hasil/stat_2.json.sha256
+echo "[1/5] Kueri, agregasi (.dat), statistik (stat.json), dan nilai.tex..."
+python "$BASE_DIR/kueri_dan_stat.py" \
+  --awal "$AWAL" \
+  --akhir "$AKHIR" \
+  --dat-dir "$BASE_DIR/dat" \
+  --stat-out "$OUT_DIR/stat.json" \
+  --tex-out "$BASE_DIR/nilai.tex"
 
-for gp in gnuplot/*.gp; do
-  if [[ "$(basename "$gp")" != "umum.gp" ]]; then
-    gnuplot "$gp"
-  fi
+echo "[2/5] Hitung SHA-256 stat.json..."
+sha256sum "$OUT_DIR/stat.json" > "$OUT_DIR/stat.json.sha256"
+
+echo "[3/5] Pembangkitan grafik gnuplot (pdfcairo)..."
+DAT_DIR_WIN=$(cygpath -m "$BASE_DIR/dat")
+GBR_DIR_WIN=$(cygpath -m "$BASE_DIR/gbr")
+
+for gp in "$BASE_DIR"/gnuplot/*.gp; do
+  gnuplot -e "datdir='$DAT_DIR_WIN'; gbrdir='$GBR_DIR_WIN'" "$gp"
 done
 
-"$PY" tools/bangkit_nilai.py --stat hasil/stat_2.json --out nilai.tex
+echo "[4/5] Kompilasi LaTeX (tanpa shell-escape)..."
+cd "$BASE_DIR"
+pdflatex -interaction=nonstopmode -halt-on-error -no-shell-escape laporan.tex >/dev/null
+pdflatex -interaction=nonstopmode -halt-on-error -no-shell-escape laporan.tex >/dev/null
 
-# Kompilasi LaTeX tanpa shell escape, dengan batas waktu 120 detik
-for i in 1 2; do
-  timeout 120 pdflatex -interaction=nonstopmode -no-shell-escape \
-    -output-directory "$KERJA" templat/laporan.tex
-done
+mv "$BASE_DIR/laporan.pdf" "$OUT_DIR/laporan_${TGL_AKHIR}.pdf"
 
-OUT_PDF="hasil/laporan_$(date -u +%Y%m%d).pdf"
-cp "$KERJA/laporan.pdf" "$OUT_PDF"
-sha256sum "$OUT_PDF" >> hasil/laporan.sha256
-echo "[OK] Selesai. Laporan: $OUT_PDF"
+echo "[5/5] Hitung SHA-256 PDF akhir..."
+sha256sum "$OUT_DIR/laporan_${TGL_AKHIR}.pdf" > "$OUT_DIR/laporan_${TGL_AKHIR}.pdf.sha256"
+
+echo "Selesai: $OUT_DIR/laporan_${TGL_AKHIR}.pdf"

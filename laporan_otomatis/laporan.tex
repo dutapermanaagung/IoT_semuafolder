@@ -1,0 +1,64 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[indonesian]{babel}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{geometry}
+\geometry{margin=2.2cm}
+
+% Seluruh angka diinjeksi otomatis dari stat.json -> nilai.tex
+\input{nilai.tex}
+
+\title{Laporan Evaluasi Sistem IoT (Kelas 5C)}
+\author{Hanif Raditya Pratama -- 2042241065}
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\section*{Metadata Laporan}
+\begin{tabular}{ll}
+\toprule
+Periode Data & \PeriodeAwal{} s.d. \PeriodeAkhir \\
+Waktu Pembangkitan & \WaktuBangkit \\
+Versi Pembangkit & \VersiPembangkit \\
+Jumlah Perangkat & \JumlahPerangkat \\
+Baris Masuk Perhitungan & \BarisMasuk \\
+Baris Dikecualikan (Sintetis/Luar Rentang) & \BarisDikecualikan \\
+SHA-256 \texttt{stat.json} & \texttt{\small \HashStatJson} \\
+\bottomrule
+\end{tabular}
+
+\section{Kesehatan Penerimaan}
+Total pesan diterima adalah \PesanDiterima, ditolak \PesanDitolak, dan duplikat dibuang \PesanDuplikat, dengan laju penolakan sebesar \LajuPenolakan.
+
+\section{Ketersediaan Perangkat}
+Proporsi waktu daring rata-rata perangkat adalah \PersenDaring{} dengan total \JumlahEpisodeLuring{} episode luring.
+
+\section{Sebaran Hasil Inferensi}
+Frekuensi label inferensi ditampilkan pada Gambar~\ref{fig:inferensi}.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.8\textwidth]{gbr/inferensi.pdf}
+  \caption{Sebaran frekuensi hasil inferensi 6 gas. Sumber data: \texttt{dat/inferensi.dat}; skrip plot: \texttt{gnuplot/inferensi.gp}.}
+  \label{fig:inferensi}
+\end{figure}
+
+\section{Kelatenan Ujung ke Ujung}
+Median kelatenan tercatat \LatensiMedian~ms, persentil ke-95 (p95) sebesar \LatensiPsembilanlima~ms, dan nilai maksimum \LatensiMaks~ms.
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=0.85\textwidth]{gbr/kelatenan_cdf.pdf}
+  \caption{CDF kelatenan ujung ke ujung. Sumber data: \texttt{dat/kelatenan\_cdf.dat}; skrip plot: \texttt{gnuplot/kelatenan\_cdf.gp}.}
+  \label{fig:kelatenan}
+\end{figure}
+
+\section{Kampanye OTA}
+Sebanyak \OtaSasaran{} perangkat menjadi sasaran OTA: \OtaBerhasil{} berhasil, \OtaGagal{} gagal, dan \OtaRollback{} melakukan \textit{rollback}.
+
+\section{Pembandingan Antarperangkat}
+Uji statistik yang digunakan adalah \NamaUjiStatistik{} dengan nilai statistik \NilaiStatUji, \textit{p-value} sebesar \NilaiPvalue, ukuran efek \UkuranEfek, dan selang kepercayaan \SelangKepercayaan.
+
+\end{document}
