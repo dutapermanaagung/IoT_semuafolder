@@ -578,6 +578,42 @@ function App() {
                 </LineChart>
               </ResponsiveContainer>
             </section>
+            <section className="grid-2" style={{ marginTop: "16px" }}>
+              {GAS_LABELS_D2.map((gas) => (
+                <div className="panel" key={gas}>
+                  <div className="panel-header">
+                    <h3 style={{ textTransform: "capitalize" }}>
+                      Deret Waktu: {gas} (%)
+                    </h3>
+                    <span
+                      className="badge"
+                      style={{
+                        backgroundColor: `${GAS_COLORS[gas]}1a`,
+                        color: GAS_COLORS[gas],
+                      }}
+                    >
+                      {timeSeriesData.length} cuplikan
+                    </span>
+                  </div>
+                  <ResponsiveContainer width="100%" height={200}>
+                    <LineChart data={timeSeriesData}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                      <XAxis dataKey="waktu" stroke="#64748b" fontSize={10} />
+                      <YAxis domain={[0, 100]} stroke="#64748b" fontSize={10} />
+                      <Tooltip />
+                      <Line
+                        type="monotone"
+                        dataKey={gas}
+                        stroke={GAS_COLORS[gas]}
+                        strokeWidth={2}
+                        dot={false}
+                        isAnimationActive={false}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+              ))}
+            </section>
           </>
         )}
 
@@ -822,7 +858,7 @@ function App() {
                     ) : (
                       alarms.map((a) => (
                         <tr key={a.id}>
-                          <td>{new Date(a.ts).toLocaleTimeString("id-ID")}</td>
+                          <td>{new Date(a.ts).toLocaleString("id-ID")}</td>
                           <td>{a.device_id}</td>
                           <td>
                             <span
@@ -873,7 +909,7 @@ function App() {
                       deadLetters.map((dl) => (
                         <tr key={dl.id}>
                           <td>
-                            {new Date(dl.received_at).toLocaleTimeString(
+                            {new Date(dl.received_at).toLocaleString(
                               "id-ID"
                             )}
                           </td>
