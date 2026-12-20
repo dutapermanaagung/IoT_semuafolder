@@ -29,7 +29,7 @@ const DEFAULT_TARGET_DEVICE = process.env.TARGET_DEVICE_ID || 'esp32s3-device-01
 const CHUNK_SIZE_BYTE = Number(process.env.OTA_CHUNK_SIZE_BYTE || 1024);
 const TIMEOUT_UNDUH_S = Number(process.env.OTA_TIMEOUT_UNDUH_S || 300);
 const TIMEOUT_SELF_TEST_S = Number(process.env.OTA_TIMEOUT_SELF_TEST_S || 60);
-const SAS_TTL_MINUTES = Number(process.env.OTA_SAS_TTL_MINUTES || 30);
+const SAS_TTL_MINUTES = Number(process.env.OTA_SAS_TTL_MINUTES || 120);
 
 const ALLOWED_OTA_STATES = new Set([
     'IDLE',
@@ -43,6 +43,19 @@ const ALLOWED_OTA_STATES = new Set([
     'FAILED',
     'ROLLED_BACK'
 ]);
+
+const ALLOWED_OTA_TRANSITIONS = {
+    IDLE: new Set(['IDLE', 'OFFERED', 'FAILED']),
+    OFFERED: new Set(['OFFERED', 'DOWNLOADING', 'FAILED', 'ROLLED_BACK']),
+    DOWNLOADING: new Set(['DOWNLOADING', 'VERIFYING', 'FAILED', 'ROLLED_BACK']),
+    VERIFYING: new Set(['VERIFYING', 'READY_TO_BOOT', 'FAILED', 'ROLLED_BACK']),
+    READY_TO_BOOT: new Set(['READY_TO_BOOT', 'REBOOTING', 'FAILED', 'ROLLED_BACK']),
+    REBOOTING: new Set(['REBOOTING', 'SELF_TEST', 'FAILED', 'ROLLED_BACK']),
+    SELF_TEST: new Set(['SELF_TEST', 'CONFIRMED', 'ROLLED_BACK', 'FAILED']),
+    CONFIRMED: new Set(['CONFIRMED']),
+    FAILED: new Set(['FAILED', 'OFFERED', 'IDLE']),
+    ROLLED_BACK: new Set(['ROLLED_BACK', 'OFFERED', 'IDLE'])
+};
 
 const ACTIVE_STATES = new Set([
     'OFFERED',
@@ -156,8 +169,8 @@ app.eventGrid('trigger-ota', {
                 fw_size_byte: blobMeta.fwSizeByte,
                 chunk_size_byte: CHUNK_SIZE_BYTE,
                 chunk_count: blobMeta.chunkCount,
-                chunk_encoding: 'base64',
-                min_fw_version_code: reportedVer.code,
+                chunk_encoding: 'raw-http-range',
+                min_fw_version_code: reportedVer.code || 10000,
                 allow_downgrade: false,
                 timeout_unduh_s: TIMEOUT_UNDUH_S,
                 timeout_self_test_s: TIMEOUT_SELF_TEST_S,
@@ -238,7 +251,7 @@ app.http('ota-status', {
         const campaignId = String(body?.campaign_id || '').trim();
         const deviceId = String(body?.device_id || DEFAULT_TARGET_DEVICE).trim();
         const nextState = String(body?.state || '').trim();
-        const reason = body?.reason ? String(body.reason) : null;
+        const reason = body?.alasan ?? body?.reason ?? null;
         const progressPct = Number.isFinite(Number(body?.progress_pct)) ? Number(body.progress_pct) : null;
         const nowIso = new Date().toISOString();
 
@@ -261,16 +274,37 @@ app.http('ota-status', {
             state_history: []
         };
 
+        const allowedNext = ALLOWED_OTA_TRANSITIONS[current.state] || ALLOWED_OTA_STATES;
+        if (current.state && !allowedNext.has(nextState)) {
+            return {
+                status: 409,
+                jsonBody: {
+                    ok: false,
+                    id: docId,
+                    current_state: current.state,
+                    requested_state: nextState,
+                    error: 'transisi_ota_tidak_valid'
+                }
+            };
+        }
+
         const history = Array.isArray(current.state_history) ? current.state_history : [];
-        history.push({ state: nextState, at: nowIso, reason });
+        history.push({ state: nextState, at: nowIso, reason: reason ? String(reason) : null });
 
         const updated = {
             ...current,
+            state_sebelumnya: current.state || null,
+            chunk_diterima: Number.isFinite(Number(body?.chunk_diterima)) ? Number(body.chunk_diterima) : (current.chunk_diterima ?? null),
+            chunk_total: Number.isFinite(Number(body?.chunk_total)) ? Number(body.chunk_total) : (current.chunk_total ?? null),
+            fw_version_berjalan: body?.fw_version_berjalan ?? body?.fw_version ?? current.fw_version_berjalan ?? null,
+            fw_version_sasaran: body?.fw_version_sasaran ?? current.fw_version_sasaran ?? null,
+            slot_aktif: body?.slot_aktif ?? current.slot_aktif ?? null,
+            slot_sasaran: body?.slot_sasaran ?? current.slot_sasaran ?? null,
             state: nextState,
             status: nextState === 'CONFIRMED' ? 'SUCCEEDED' : nextState,
-            progress_pct: progressPct ?? current.progress_pct ?? 0,
+            progress_pct: progressPct ?? (nextState === 'CONFIRMED' || nextState === 'ROLLED_BACK' ? 100 : (current.progress_pct ?? 0)),
             stalled: false,
-            error_reason: (nextState === 'FAILED' || nextState === 'ROLLED_BACK') ? (reason || nextState) : null,
+            error_reason: (nextState === 'FAILED' || nextState === 'ROLLED_BACK') ? (reason ? String(reason) : nextState) : null,
             state_history: history,
             updated_at: nowIso,
             timestamp_wib: getWibIsoString()
@@ -306,7 +340,8 @@ app.timer('ota-watchdog', {
                     stalled: true,
                     status: 'STALLED',
                     state_history: [...(doc.state_history || []), { state: doc.state, at: nowIso, reason: 'timeout_stalled' }],
-                    updated_at: nowIso
+                    updated_at: nowIso,
+                    timestamp_wib: getWibIsoString(new Date(nowMs))
                 };
                 await container.items.upsert(updated);
                 context.log(`[OTA-WATCHDOG] Stalled: ${doc.id} di state ${doc.state}`);

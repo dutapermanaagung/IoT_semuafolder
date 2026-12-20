@@ -3,3 +3,5 @@ azurefunction/node_modules/
 enose_dashboard_progress/**/node_modules/
 local.settings.json
 .env
+
+azurefunction/cleanup_old_telemetry.js

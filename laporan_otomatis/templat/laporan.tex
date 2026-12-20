@@ -1,0 +1,65 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[a4paper,margin=2.5cm]{geometry}
+\usepackage{graphicx,booktabs,tabularx}
+\usepackage[hidelinks]{hyperref}
+
+% Seluruh angka berasal dari nilai.tex (dibangkitkan otomatis dari hasil/stat_2.json)
+\input{nilai}
+
+\title{Laporan Otomatis Platform IoT E-Nose Coffee Cloud\\
+\large Kelas 5C --- Teknologi IoT}
+\author{Tim Platform Kelas 5C}
+\date{Periode: \statPeriodeDari{} s.d. \statPeriodeSampai{}}
+
+\begin{document}
+\maketitle
+
+\section{Metadata Laporan}
+\begin{tabularx}{\textwidth}{@{}p{5.5cm}X@{}}
+\toprule
+Periode data & \statPeriodeDari{} sampai \statPeriodeSampai{} \\
+Perangkat aktif & \texttt{\statPerangkat{}} \\
+Baris mentah terbaca & \statBarisMentah{} \\
+Baris masuk perhitungan & \statBarisDipakai{} \\
+Baris dikecualikan (synthetic) & \statBuangSynthetic{} \\
+Baris dikecualikan (di luar periode) & \statBuangPeriode{} \\
+SHA-256 \texttt{stat\_2.json} & \footnotesize\texttt{\statChecksum{}} \\
+\bottomrule
+\end{tabularx}
+
+\section{Kesehatan Penerimaan Data}
+Pada periode ini platform menerima \statDiterima{} pesan valid, menolak \statDitolak{} pesan ke \texttt{DeadLetterData}, dan membuang \statDuplikat{} duplikat, sehingga laju penolakan tercatat sebesar \statLajuTolak{}\%.
+
+\section{Sebaran Latensi Inferensi}
+Ringkasan latensi inferensi untuk \statBarisDipakai{} sampel valid:
+\begin{itemize}
+  \item Minimum: \statLatMin{} ms
+  \item Median: \statLatMedian{} ms
+  \item Rata-rata: \statLatMean{} ms
+  \item Persentil ke-95 (p95): \statLatPsembilanlima{} ms
+  \item Maksimum: \statLatMax{} ms
+\end{itemize}
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.82\textwidth]{gbr/latensi_cdf.pdf}
+  \caption{CDF empiris latensi inferensi. Sumber data: \texttt{dat/latensi\_cdf.dat}; skrip: \texttt{gnuplot/latensi\_cdf.gp}.}
+  \label{fig:latensi_cdf}
+\end{figure}
+
+\section{Ringkasan Kampanye OTA}
+Total catatan OTA asli yang diproses adalah \statOtaTotal{} dokumen (\statOtaBerhasil{} berhasil, \statOtaOffered{} offered, \statOtaStalled{} stalled, \statOtaGagal{} gagal, dan \statOtaRollback{} rollback).
+
+\begin{figure}[htbp]
+  \centering
+  \includegraphics[width=0.85\textwidth]{gbr/ota_timeline.pdf}
+  \caption{Timeline status kampanye OTA. Sumber data: \texttt{dat/ota\_timeline.dat}; skrip: \texttt{gnuplot/ota\_timeline.gp}.}
+  \label{fig:ota_timeline}
+\end{figure}
+
+\section{Catatan Pembandingan Antarperangkat}
+\statCatatanPerangkat{}
+
+\end{document}
