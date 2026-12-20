@@ -1,2 +1,7 @@
-id,doc_type,device_id,timestamp,topic_source,expected_schema_version,reason,detail
+﻿id,doc_type,device_id,timestamp,topic_source,expected_schema_version,reason,detail
 dlq_20261217_211413_e6d1cbfd,dead_letter,esp32s3-device-01,2026-12-17T21:14:13.756+07:00,telemetry/inference,1.0,versi_tidak_dikenal,"Diterima schema_version=0.9, diharapkan=1.0"
+dlq_20261217_211412_bad57c06,dead_letter,esp32s3-device-01,2026-12-17T21:14:12.088+07:00,telemetry/inference,1.0,tipe_salah:skor,skor wajib berupa array 6 angka valid
+dlq_20261217_210738_e6d1cbfd,dead_letter,esp32s3-device-01,2026-12-17T21:07:38.761+07:00,telemetry/inference,1.0,versi_tidak_dikenal,"Diterima schema_version=0.9, diharapkan=1.0"
+dlq_20261217_210738_bad57c06,dead_letter,esp32s3-device-01,2026-12-17T21:07:38.642+07:00,telemetry/inference,1.0,tipe_salah:skor,skor wajib berupa array 6 angka valid
+dlq_20261217_193221_0d737726,dead_letter,esp32s3-device-01,2026-12-17T19:32:21.746+07:00,iothub/esp32s3-device-01,1.0,json_tidak_sah,Gagal mengurai/batas ukuran 4096 byte (249 byte)
+dlq_20261217_193217_4ac1803b,dead_letter,esp32s3-device-01,2026-12-17T19:32:17.800+07:00,iothub/esp32s3-device-01,1.0,json_tidak_sah,Gagal mengurai/batas ukuran 4096 byte (290 byte)

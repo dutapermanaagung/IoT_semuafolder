@@ -1,2 +1,2 @@
-batch_id,device_id,diterima,ditolak,duplikat,sumber
-uji-m3-20261217-2114,esp32s3-device-01,1,1,1,CosmosDB DeadLetterData + uji-m3.js (2026-12-17T21:14:13.756+07:00)
+﻿batch_id,device_id,diterima,ditolak,duplikat,sumber
+sync-20261218T035328,esp32s3-device-01,419,6,,CosmosDB IoTDatabase non-synthetic (2026-12-18T03:53:28.718Z)

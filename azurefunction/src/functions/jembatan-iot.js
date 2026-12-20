@@ -1,5 +1,6 @@
 const { app, output } = require('@azure/functions');
 const crypto = require('crypto');
+const { CosmosClient } = require('@azure/cosmos');
 
 const telemetryOutput = output.cosmosDB({
     databaseName: 'IoTDatabase',
@@ -18,12 +19,42 @@ const deadLetterOutput = output.cosmosDB({
 const MAX_PAYLOAD_BYTES = Number(process.env.MAX_PAYLOAD_BYTES || 4096);
 const EXPECTED_SCHEMA_VERSION = process.env.EXPECTED_SCHEMA_VERSION || '1.0';
 const DEFAULT_DEVICE_ID = process.env.DEFAULT_DEVICE_ID || 'esp32s3-device-01';
+const COSMOS_ENDPOINT = process.env.COSMOS_ENDPOINT || '';
+const COSMOS_KEY = process.env.COSMOS_KEY || '';
+const COSMOS_DB = process.env.COSMOS_DB || 'IoTDatabase';
+const COSMOS_DLQ_CONTAINER = process.env.COSMOS_DLQ_CONTAINER || 'DeadLetterData';
+
 const ALLOWED_MODES = new Set(['replay', 'live']);
 const ALLOWED_ALARM_LEVELS = new Set(['info', 'peringatan', 'kritis']);
 const ALLOWED_ONLINE_STATUS = new Set(['online', 'offline']);
 const ALLOWED_ONLINE_REASONS = new Set(['boot', 'shutdown', 'will']);
 const ALLOWED_SLOTS = new Set(['A', 'B']);
 const D2_LABELS = new Set(['etanol', 'etilena', 'amonia', 'asetaldehida', 'aseton', 'toluena']);
+const ALLOWED_OTA_STATES = new Set([
+    'IDLE',
+    'OFFERED',
+    'DOWNLOADING',
+    'VERIFYING',
+    'READY_TO_BOOT',
+    'REBOOTING',
+    'SELF_TEST',
+    'CONFIRMED',
+    'FAILED',
+    'ROLLED_BACK'
+]);
+
+const ALLOWED_OTA_TRANSITIONS = {
+    IDLE: new Set(['IDLE', 'OFFERED', 'FAILED']),
+    OFFERED: new Set(['OFFERED', 'DOWNLOADING', 'FAILED', 'ROLLED_BACK']),
+    DOWNLOADING: new Set(['DOWNLOADING', 'VERIFYING', 'FAILED', 'ROLLED_BACK']),
+    VERIFYING: new Set(['VERIFYING', 'READY_TO_BOOT', 'FAILED', 'ROLLED_BACK']),
+    READY_TO_BOOT: new Set(['READY_TO_BOOT', 'REBOOTING', 'FAILED', 'ROLLED_BACK']),
+    REBOOTING: new Set(['REBOOTING', 'SELF_TEST', 'FAILED', 'ROLLED_BACK']),
+    SELF_TEST: new Set(['SELF_TEST', 'CONFIRMED', 'ROLLED_BACK', 'FAILED']),
+    CONFIRMED: new Set(['CONFIRMED']),
+    FAILED: new Set(['FAILED', 'OFFERED', 'IDLE']),
+    ROLLED_BACK: new Set(['ROLLED_BACK', 'OFFERED', 'IDLE'])
+};
 
 const seenMsgIds = new Set();
 
@@ -48,11 +79,20 @@ function sanitizeIdPart(val, fallback = 'unknown') {
 function normalizeTopicName(rawTopic) {
     const cleaned = String(rawTopic || '').trim();
     if (!cleaned) return '';
-    if (cleaned.endsWith('telemetry/inference') || cleaned === 'telemetry/inference') return 'telemetry/inference';
-    if (cleaned.endsWith('telemetry/raw') || cleaned === 'telemetry/raw') return 'telemetry/raw';
-    if (cleaned.endsWith('telemetry/health') || cleaned === 'telemetry/health') return 'telemetry/health';
-    if (cleaned.endsWith('event/alarm') || cleaned === 'event/alarm') return 'event/alarm';
-    if (cleaned.endsWith('state/online') || cleaned === 'state/online') return 'state/online';
+    const known = [
+        'telemetry/inference',
+        'telemetry/raw',
+        'telemetry/health',
+        'event/alarm',
+        'state/online',
+        'ota/status',
+        'ota/ack'
+    ];
+    for (const topic of known) {
+        if (cleaned === topic || cleaned.endsWith('/' + topic) || cleaned.endsWith(topic)) {
+            return topic;
+        }
+    }
     return cleaned;
 }
 
@@ -68,6 +108,8 @@ function resolveTopicCategory(payload, userProps) {
     const normalized = normalizeTopicName(explicitTopic);
     if (normalized) return normalized;
 
+    if (payload.campaign_id !== undefined && payload.state !== undefined) return 'ota/status';
+    if (payload.seq !== undefined && payload.diterima !== undefined) return 'ota/ack';
     if (payload.label !== undefined && payload.label !== null) return 'telemetry/inference';
     if (payload.nilai !== undefined && payload.nilai !== null && payload.skor === undefined) return 'telemetry/inference';
     if (payload.nilai_adc !== undefined && payload.nilai_adc !== null) return 'telemetry/raw';
@@ -126,9 +168,12 @@ function parseIncomingMessage(rawMessage) {
 
 function validateTopicSpecific(topicCategory, payload) {
     if (topicCategory === 'telemetry/inference') {
-        const isRegression = isPlainObject(payload.nilai);
+        const isRegression = payload.tugas === 'regresi' || (payload.nilai !== null && isPlainObject(payload.nilai));
 
         if (isRegression) {
+            if (!isPlainObject(payload.nilai)) {
+                return { ok: false, reason: 'tipe_salah:nilai', detail: 'tugas regresi wajib memiliki objek nilai' };
+            }
             if (payload.nilai_satuan !== 'ppm') {
                 return { ok: false, reason: 'tipe_salah:nilai_satuan', detail: 'tugas regresi wajib memiliki nilai_satuan "ppm"' };
             }
@@ -139,6 +184,12 @@ function validateTopicSpecific(topicCategory, payload) {
                 return { ok: false, reason: 'tipe_salah:nilai', detail: 'nilai konsentrasi regresi wajib berupa angka valid' };
             }
         } else {
+            if (payload.nilai !== undefined && payload.nilai !== null) {
+                return { ok: false, reason: 'tipe_salah:nilai', detail: 'klasifikasi wajib memiliki nilai: null' };
+            }
+            if (payload.nilai_satuan !== undefined && payload.nilai_satuan !== null) {
+                return { ok: false, reason: 'tipe_salah:nilai_satuan', detail: 'klasifikasi wajib memiliki nilai_satuan: null' };
+            }
             if (!isNonEmptyString(payload.label)) {
                 return { ok: false, reason: 'medan_hilang:label', detail: 'telemetry/inference wajib memiliki label' };
             }
@@ -217,6 +268,44 @@ function validateTopicSpecific(topicCategory, payload) {
         return { ok: true };
     }
 
+    if (topicCategory === 'ota/status') {
+        if (!isNonEmptyString(payload.campaign_id)) {
+            return { ok: false, reason: 'medan_hilang:campaign_id', detail: 'ota/status wajib memiliki campaign_id' };
+        }
+        if (!isNonEmptyString(payload.state) || !ALLOWED_OTA_STATES.has(String(payload.state).trim())) {
+            return { ok: false, reason: 'tipe_salah:state', detail: 'state OTA tidak valid: ' + payload.state };
+        }
+        if (payload.state_sebelumnya !== undefined && payload.state_sebelumnya !== null && !ALLOWED_OTA_STATES.has(String(payload.state_sebelumnya).trim())) {
+            return { ok: false, reason: 'tipe_salah:state_sebelumnya', detail: 'state_sebelumnya OTA tidak valid' };
+        }
+        if (payload.chunk_diterima !== undefined && payload.chunk_diterima !== null && (typeof payload.chunk_diterima !== 'number' || !Number.isFinite(payload.chunk_diterima) || payload.chunk_diterima < 0)) {
+            return { ok: false, reason: 'tipe_salah:chunk_diterima', detail: 'chunk_diterima wajib angka >= 0' };
+        }
+        if (payload.chunk_total !== undefined && payload.chunk_total !== null && (typeof payload.chunk_total !== 'number' || !Number.isFinite(payload.chunk_total) || payload.chunk_total < 0)) {
+            return { ok: false, reason: 'tipe_salah:chunk_total', detail: 'chunk_total wajib angka >= 0' };
+        }
+        if (payload.slot_aktif !== undefined && payload.slot_aktif !== null && !ALLOWED_SLOTS.has(String(payload.slot_aktif))) {
+            return { ok: false, reason: 'tipe_salah:slot_aktif', detail: 'slot_aktif harus "A" atau "B"' };
+        }
+        if (payload.slot_sasaran !== undefined && payload.slot_sasaran !== null && !ALLOWED_SLOTS.has(String(payload.slot_sasaran))) {
+            return { ok: false, reason: 'tipe_salah:slot_sasaran', detail: 'slot_sasaran harus "A" atau "B"' };
+        }
+        return { ok: true };
+    }
+
+    if (topicCategory === 'ota/ack') {
+        if (!isNonEmptyString(payload.campaign_id)) {
+            return { ok: false, reason: 'medan_hilang:campaign_id', detail: 'ota/ack wajib memiliki campaign_id' };
+        }
+        if (typeof payload.seq !== 'number' || !Number.isInteger(payload.seq) || payload.seq < 0) {
+            return { ok: false, reason: 'tipe_salah:seq', detail: 'seq wajib integer >= 0' };
+        }
+        if (typeof payload.diterima !== 'boolean') {
+            return { ok: false, reason: 'tipe_salah:diterima', detail: 'diterima wajib boolean' };
+        }
+        return { ok: true };
+    }
+
     return { ok: false, reason: 'topik_tidak_dikenal', detail: 'Topik/kategori muatan tidak dikenali: ' + topicCategory };
 }
 
@@ -243,30 +332,14 @@ function validatePayload(payload, topicDeviceId, topicCategory) {
         }
     }
 
-    if (typeof payload.device_id !== 'string') {
-        return { ok: false, reason: 'tipe_salah:device_id', detail: 'device_id harus bertipe string' };
-    }
-    if (typeof payload.msg_id !== 'string') {
-        return { ok: false, reason: 'tipe_salah:msg_id', detail: 'msg_id harus bertipe string' };
-    }
-    if (typeof payload.ts !== 'string' || Number.isNaN(Date.parse(payload.ts))) {
-        return { ok: false, reason: 'tipe_salah:ts', detail: 'ts harus string ISO-8601 valid' };
-    }
-    if (typeof payload.ts_sync !== 'boolean') {
-        return { ok: false, reason: 'tipe_salah:ts_sync', detail: 'ts_sync harus boolean' };
-    }
-    if (typeof payload.uptime_ms !== 'number' || !Number.isFinite(payload.uptime_ms) || payload.uptime_ms < 0) {
-        return { ok: false, reason: 'tipe_salah:uptime_ms', detail: 'uptime_ms harus angka >= 0' };
-    }
-    if (typeof payload.fw_version !== 'string') {
-        return { ok: false, reason: 'tipe_salah:fw_version', detail: 'fw_version harus string' };
-    }
-    if (typeof payload.mode !== 'string' || !ALLOWED_MODES.has(payload.mode)) {
-        return { ok: false, reason: 'tipe_salah:mode', detail: 'mode harus "replay" atau "live"' };
-    }
-    if (typeof payload.synthetic !== 'boolean') {
-        return { ok: false, reason: 'tipe_salah:synthetic', detail: 'synthetic harus boolean' };
-    }
+    if (typeof payload.device_id !== 'string') return { ok: false, reason: 'tipe_salah:device_id', detail: 'device_id harus string' };
+    if (typeof payload.msg_id !== 'string') return { ok: false, reason: 'tipe_salah:msg_id', detail: 'msg_id harus string' };
+    if (typeof payload.ts !== 'string' || Number.isNaN(Date.parse(payload.ts))) return { ok: false, reason: 'tipe_salah:ts', detail: 'ts harus string ISO-8601 valid' };
+    if (typeof payload.ts_sync !== 'boolean') return { ok: false, reason: 'tipe_salah:ts_sync', detail: 'ts_sync harus boolean' };
+    if (typeof payload.uptime_ms !== 'number' || !Number.isFinite(payload.uptime_ms) || payload.uptime_ms < 0) return { ok: false, reason: 'tipe_salah:uptime_ms', detail: 'uptime_ms harus angka >= 0' };
+    if (typeof payload.fw_version !== 'string') return { ok: false, reason: 'tipe_salah:fw_version', detail: 'fw_version harus string' };
+    if (typeof payload.mode !== 'string' || !ALLOWED_MODES.has(payload.mode)) return { ok: false, reason: 'tipe_salah:mode', detail: 'mode harus "replay" atau "live"' };
+    if (typeof payload.synthetic !== 'boolean') return { ok: false, reason: 'tipe_salah:synthetic', detail: 'synthetic harus boolean' };
 
     if (topicDeviceId && payload.device_id !== topicDeviceId) {
         return {
@@ -301,7 +374,6 @@ function buildDeadLetterDoc({ reason, detail, rawPayload, topicSource, receivedA
 function normalizeTelemetryDoc(payload, topicCategory, topicSource, receivedAtIso, receivedAtWib) {
     const tsSync = Boolean(payload.ts_sync);
     const effectiveTimestamp = tsSync ? payload.ts : receivedAtIso;
-
     const labelClean = payload.label ? String(payload.label).toLowerCase().trim() : null;
     const outOfRange = [];
 
@@ -372,9 +444,92 @@ function normalizeTelemetryDoc(payload, topicCategory, topicSource, receivedAtIs
             tingkat: payload.tingkat ?? null,
             nilai_pemicu: payload.nilai_pemicu ?? null,
             ambang: payload.ambang ?? null,
-            pesan: payload.pesan ?? null
+            pesan: payload.pesan ?? null,
+            campaign_id: payload.campaign_id ?? null,
+            state: payload.state ?? null,
+            state_sebelumnya: payload.state_sebelumnya ?? null,
+            chunk_diterima: payload.chunk_diterima ?? null,
+            chunk_total: payload.chunk_total ?? null,
+            fw_version_berjalan: payload.fw_version_berjalan ?? null,
+            fw_version_sasaran: payload.fw_version_sasaran ?? null,
+            slot_sasaran: payload.slot_sasaran ?? null,
+            seq: payload.seq ?? null,
+            diterima: payload.diterima ?? null
         }
     };
+}
+
+async function upsertOtaCampaignFromD2C(payload, receivedAtIso, receivedAtWib, context) {
+    if (!COSMOS_ENDPOINT || !COSMOS_KEY) return { ok: false, reason: 'cosmos_not_configured' };
+
+    const client = new CosmosClient({ endpoint: COSMOS_ENDPOINT, key: COSMOS_KEY });
+    const container = client.database(COSMOS_DB).container(COSMOS_DLQ_CONTAINER);
+    const campaignId = String(payload.campaign_id).trim();
+    const deviceId = String(payload.device_id).trim();
+    const nextState = String(payload.state).trim();
+    const reason = payload.alasan ?? payload.reason ?? null;
+    const docId = `${campaignId}_${deviceId}`;
+
+    const { resources } = await container.items.query({
+        query: 'SELECT * FROM c WHERE c.id = @id AND c.doc_type = "ota_campaign"',
+        parameters: [{ name: '@id', value: docId }]
+    }, { enableCrossPartitionQuery: true }).fetchAll();
+
+    const current = resources[0] || {
+        id: docId,
+        doc_type: 'ota_campaign',
+        device_id: deviceId,
+        campaign_id: campaignId,
+        created_at: receivedAtIso,
+        state_history: []
+    };
+
+    const allowedNext = ALLOWED_OTA_TRANSITIONS[current.state] || ALLOWED_OTA_STATES;
+    if (current.state && !allowedNext.has(nextState)) {
+        context.log(`[OTA-D2C-GUARD] Transisi tidak valid ${current.state} -> ${nextState} pada ${docId}`);
+        return { ok: false, reason: `transisi_ota_tidak_valid:${current.state}->${nextState}` };
+    }
+
+    const chunkTotal = Number.isFinite(Number(payload.chunk_total)) && Number(payload.chunk_total) > 0
+        ? Number(payload.chunk_total)
+        : (current.chunk_total || null);
+    const chunkReceived = Number.isFinite(Number(payload.chunk_diterima))
+        ? Number(payload.chunk_diterima)
+        : (current.chunk_diterima ?? null);
+
+    let progressPct = current.progress_pct ?? 0;
+    if (nextState === 'CONFIRMED' || nextState === 'ROLLED_BACK') {
+        progressPct = 100;
+    } else if (chunkTotal && chunkReceived !== null) {
+        progressPct = Math.min(100, Math.round((chunkReceived / chunkTotal) * 100));
+    }
+
+    const history = Array.isArray(current.state_history) ? current.state_history : [];
+    history.push({ state: nextState, at: receivedAtIso, reason });
+
+    const updated = {
+        ...current,
+        fw_version: payload.fw_version_sasaran || current.fw_version || null,
+        fw_version_berjalan: payload.fw_version || payload.fw_version_berjalan || current.fw_version_berjalan || null,
+        fw_version_sasaran: payload.fw_version_sasaran || current.fw_version_sasaran || null,
+        chunk_diterima: chunkReceived,
+        chunk_total: chunkTotal,
+        slot_aktif: payload.slot_aktif ?? current.slot_aktif ?? null,
+        slot_sasaran: payload.slot_sasaran ?? current.slot_sasaran ?? null,
+        mode: payload.mode,
+        synthetic: Boolean(payload.synthetic),
+        state: nextState,
+        status: nextState === 'CONFIRMED' ? 'SUCCEEDED' : nextState,
+        progress_pct: progressPct,
+        stalled: false,
+        error_reason: (nextState === 'FAILED' || nextState === 'ROLLED_BACK') ? (reason || nextState) : null,
+        state_history: history,
+        updated_at: receivedAtIso,
+        timestamp_wib: receivedAtWib
+    };
+
+    await container.items.upsert(updated);
+    return { ok: true };
 }
 
 app.eventHub('jembatan-iot', {
@@ -384,7 +539,7 @@ app.eventHub('jembatan-iot', {
     cardinality: 'one',
     dataType: 'string',
     extraOutputs: [telemetryOutput, deadLetterOutput],
-    handler: (rawMsg, context) => {
+    handler: async (rawMsg, context) => {
         const validDocs = [];
         const deadLetterDocs = [];
 
@@ -449,6 +604,20 @@ app.eventHub('jembatan-iot', {
                     seenMsgIds.add(dedupKey);
                     diterimaCount++;
                     validDocs.push(normalizeTelemetryDoc(parsed.payload, topicCategory, topicSource, receivedAtIso, receivedAtWib));
+
+                    if (topicCategory === 'ota/status') {
+                        const otaSync = await upsertOtaCampaignFromD2C(parsed.payload, receivedAtIso, receivedAtWib, context);
+                        if (!otaSync.ok) {
+                            deadLetterDocs.push(buildDeadLetterDoc({
+                                reason: otaSync.reason,
+                                detail: 'Gagal sinkronisasi ota/status D2C ke dokumen ota_campaign',
+                                rawPayload: parsed.raw,
+                                topicSource,
+                                receivedAtWib,
+                                detectedDeviceId: candidateDeviceId
+                            }));
+                        }
+                    }
                 }
             }
         }

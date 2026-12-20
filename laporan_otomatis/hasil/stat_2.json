@@ -1,0 +1,72 @@
+{
+  "meta": {
+    "periode_dari": "2026-12-01",
+    "periode_sampai": "2026-12-20",
+    "baris_mentah": 6434,
+    "baris_dipakai": 5946,
+    "dikecualikan_synthetic": 488,
+    "dikecualikan_periode": 0
+  },
+  "kesehatan_penerimaan": {
+    "diterima": 5946,
+    "diterima_filtered": 5946,
+    "diterima_health_kumulatif": 5946,
+    "ditolak": 622,
+    "duplikat": 0,
+    "laju_penolakan_persen": 9.47,
+    "kode_galat": {
+      "UNKNOWN": 622
+    }
+  },
+  "ketersediaan_perangkat": {
+    "daftar_perangkat": [
+      "esp32s3-device-01"
+    ],
+    "mode": [
+      "live",
+      "replay"
+    ],
+    "firmware": [
+      "1.0.0",
+      "v1.0.0",
+      "v1.1.0"
+    ],
+    "model": [
+      "P2-v1"
+    ]
+  },
+  "sebaran_inferensi": {
+    "unknown": 3166,
+    "aseton": 921,
+    "toluena": 840,
+    "asetaldehida": 459,
+    "etilena": 372,
+    "amonia": 96,
+    "etanol": 92
+  },
+  "latensi": {
+    "n": 2780,
+    "min_ms": 0.339,
+    "median_ms": 0.357,
+    "mean_ms": 0.3647,
+    "p95_ms": 0.39,
+    "max_ms": 4.5
+  },
+  "ota": {
+    "total_catatan": 46,
+    "offered": 4,
+    "stalled": 0,
+    "berhasil": 2,
+    "gagal": 0,
+    "rollback": 0,
+    "rincian_status": {
+      "OFFERED": 4,
+      "IDLE": 2,
+      "REBOOTING": 2,
+      "DOWNLOADING": 1,
+      "CONFIRMED": 2,
+      "UNKNOWN": 35
+    }
+  },
+  "perbandingan_antarperangkat": "Uji beda statistik antarperangkat belum dapat dijalankan karena hanya 1 perangkat aktif (esp32s3-device-01)."
+}
