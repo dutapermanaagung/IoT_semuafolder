@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://iot-kelas5c.local/skema/muatan_v1.0.json",
+  "title": "Muatan Telemetri Inferensi E-Nose Kelas 5C (P2 / Dataset D2)",
+  "description": "Skema validasi JSON resmi untuk muatan klasifikasi 6 gas (etanol, etilena, amonia, asetaldehida, aseton, toluena).",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "device_id",
+    "msg_id",
+    "ts",
+    "ts_sync",
+    "uptime_ms",
+    "fw_version",
+    "mode",
+    "synthetic",
+    "model_id",
+    "model_sha256",
+    "tugas",
+    "label",
+    "label_idx",
+    "skor",
+    "nilai",
+    "nilai_satuan",
+    "latensi_inferensi_us",
+    "sumber_cuplikan"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0",
+      "description": "Versi skema muatan resmi"
+    },
+    "device_id": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9._-]+$",
+      "description": "Identitas unik perangkat IoT"
+    },
+    "msg_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9._:-]+$",
+      "description": "ID pesan unik per perangkat untuk deduplikasi QoS 1"
+    },
+    "ts": {
+      "type": ["integer", "string"],
+      "description": "Timestamp perangkat (epoch ms/detik atau ISO-8601)"
+    },
+    "ts_sync": {
+      "type": "boolean",
+      "description": "Status sinkronisasi waktu NTP/RTC perangkat; false memicu fallback waktu server"
+    },
+    "uptime_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Waktu nyala perangkat dalam milidetik"
+    },
+    "fw_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9._-]+$",
+      "description": "Versi firmware aktif pada perangkat"
+    },
+    "slot_aktif": {
+      "type": "string",
+      "enum": ["factory", "ota_0", "ota_1"],
+      "description": "Partisi/slot boot aktif pada ESP32"
+    },
+    "mode": {
+      "type": "string",
+      "enum": ["replay", "live"],
+      "description": "Mode eksekusi inferensi"
+    },
+    "synthetic": {
+      "type": "boolean",
+      "description": "Penanda apakah data merupakan simulasi/sintetis"
+    },
+    "model_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9._:-]+$",
+      "description": "Identifier model TinyML/Edge Impulse"
+    },
+    "model_sha256": {
+      "type": "string",
+      "pattern": "^[a-fA-F0-9]{64}$",
+      "description": "Hash SHA-256 model inferensi (64 karakter hex)"
+    },
+    "tugas": {
+      "type": "string",
+      "const": "klasifikasi",
+      "description": "Jenis tugas model P2"
+    },
+    "label": {
+      "type": "string",
+      "enum": [
+        "etanol",
+        "etilena",
+        "amonia",
+        "asetaldehida",
+        "aseton",
+        "toluena"
+      ],
+      "description": "Label kelas gas hasil inferensi Dataset D2"
+    },
+    "label_idx": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5,
+      "description": "Indeks kelas gas (0..5)"
+    },
+    "skor": {
+      "type": "array",
+      "minItems": 6,
+      "maxItems": 6,
+      "items": {
+        "type": "number",
+        "minimum": 0.0,
+        "maximum": 1.0
+      },
+      "description": "Vektor probabilitas 6 kelas gas [etanol, etilena, amonia, asetaldehida, aseton, toluena]"
+    },
+    "nilai": {
+      "type": "null",
+      "description": "Harus null untuk tugas klasifikasi P2"
+    },
+    "nilai_satuan": {
+      "type": "null",
+      "description": "Harus null untuk tugas klasifikasi P2"
+    },
+    "latensi_inferensi_us": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Latensi inferensi model dalam mikrodetik"
+    },
+    "sumber_cuplikan": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[a-zA-Z0-9._:/-]+$",
+      "description": "Asal cuplikan atau dataset (mis. uci-gas-drift-d2)"
+    }
+  },
+  "additionalProperties": true
+}
