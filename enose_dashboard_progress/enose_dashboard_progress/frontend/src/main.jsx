@@ -40,14 +40,14 @@ const GAS_COLORS = {
 
 const OTA_OFFICIAL_STATES = [
   "IDLE",
-  "AVAILABLE",
+  "OFFERED",
   "DOWNLOADING",
-  "VERIFYING_SHA256",
-  "FLASHING",
+  "VERIFYING",
+  "READY_TO_BOOT",
   "REBOOTING",
-  "PENDING_VERIFY",
-  "COMMITTED",
-  "ROLLBACK",
+  "SELF_TEST",
+  "CONFIRMED",
+  "ROLLED_BACK",
   "FAILED",
 ];
 
@@ -96,15 +96,12 @@ function App() {
   const ITEMS_PER_PAGE = 25;
 
   // Form Kampanye OTA
-  const [otaTenant, setOtaTenant] = useState("kelas-5c");
+  const [otaTenant, setOtaTenant] = useState("kel14");
   const [otaDeviceId, setOtaDeviceId] = useState("esp32s3-device-01");
   const [otaVersion, setOtaVersion] = useState("v1.1.0");
-  const [otaVersionCode, setOtaVersionCode] = useState("2");
-  const [otaChunkBytes, setOtaChunkBytes] = useState("4096");
-  const [otaTimeoutMs, setOtaTimeoutMs] = useState("15000");
-  const [selectedFile, setSelectedFile] = useState(null);
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadStatusMsg, setUploadStatusMsg] = useState("");
+  const [otaVersionCode, setOtaVersionCode] = useState("10100");
+  const [otaChunkBytes, setOtaChunkBytes] = useState("1024");
+  const [otaTimeoutMs, setOtaTimeoutMs] = useState("300000");
 
   async function fetchJson(url) {
     const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
@@ -297,8 +294,7 @@ function App() {
       23
     );
     pdf.text(
-      `Total Data: ${filteredInferences.length} | Cosmos DB: ${
-        cosmosConnected ? "Connected" : "Disconnected"
+      `Total Data: ${filteredInferences.length} | Cosmos DB: ${cosmosConnected ? "Connected" : "Disconnected"
       }`,
       14,
       29
@@ -827,13 +823,12 @@ function App() {
                           <td>{a.device_id}</td>
                           <td>
                             <span
-                              className={`badge ${
-                                a.severity === "critical"
+                              className={`badge ${a.severity === "critical"
                                   ? "badge-rose"
                                   : a.severity === "warning"
-                                  ? "badge-amber"
-                                  : "badge-teal"
-                              }`}
+                                    ? "badge-amber"
+                                    : "badge-teal"
+                                }`}
                             >
                               {a.severity}
                             </span>
@@ -1033,31 +1028,39 @@ function App() {
                       </td>
                     </tr>
                   ) : (
-                    otaStatuses.map((o) => (
-                      <tr key={o.id}>
-                        <td>{o.device_id}</td>
-                        <td>
-                          <span
-                            className={`badge ${
-                              o.state === "COMMITTED"
-                                ? "badge-emerald"
-                                : o.state === "FAILED" || o.state === "ROLLBACK"
-                                ? "badge-rose"
-                                : "badge-amber"
-                            }`}
-                          >
-                            {o.state}
-                          </span>
-                        </td>
-                        <td>{o.progress_pct}%</td>
-                        <td>{o.target_version}</td>
-                        <td>{o.current_version}</td>
-                        <td>{o.slot_aktif}</td>
-                        <td>
-                          {new Date(o.updated_at).toLocaleString("id-ID")}
-                        </td>
-                      </tr>
-                    ))
+                    otaStatuses.map((o) => {
+                      const progress =
+                        o.chunk_total > 0
+                          ? `${Math.round(((o.chunk_diterima || 0) / o.chunk_total) * 100)}% (${o.chunk_diterima || 0}/${o.chunk_total})`
+                          : `${o.progress_pct ?? 0}%`;
+
+                      return (
+                        <tr key={o.id}>
+                          <td>{o.device_id}</td>
+                          <td>
+                            <span
+                              className={`badge ${o.state === "CONFIRMED" || o.state === "COMMITTED"
+                                  ? "badge-emerald"
+                                  : o.state === "FAILED" ||
+                                    o.state === "ROLLED_BACK" ||
+                                    o.state === "ROLLBACK"
+                                    ? "badge-rose"
+                                    : "badge-amber"
+                                }`}
+                            >
+                              {o.state}
+                            </span>
+                          </td>
+                          <td>{progress}</td>
+                          <td>{o.fw_version_sasaran || o.target_version || "-"}</td>
+                          <td>{o.fw_version_berjalan || o.current_version || "-"}</td>
+                          <td>{o.slot_aktif || "-"}</td>
+                          <td>
+                            {new Date(o.updated_at).toLocaleString("id-ID")}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
