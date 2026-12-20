@@ -12,14 +12,14 @@ pub const GAS_LABELS_D2: [&str; 6] = [
 
 pub const OTA_OFFICIAL_STATES: [&str; 10] = [
     "IDLE",
-    "AVAILABLE",
+    "OFFERED",
     "DOWNLOADING",
-    "VERIFYING_SHA256",
-    "FLASHING",
+    "VERIFYING",
+    "READY_TO_BOOT",
     "REBOOTING",
-    "PENDING_VERIFY",
-    "COMMITTED",
-    "ROLLBACK",
+    "SELF_TEST",
+    "CONFIRMED",
+    "ROLLED_BACK",
     "FAILED",
 ];
 
