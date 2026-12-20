@@ -863,13 +863,9 @@ async fn upload_firmware(
             active: true,
         };
         if let Some(repo) = &state.repo {
-            let pk = reg_item
-                .device_id
-                .as_deref()
-                .unwrap_or("ota-registry");
-            if let Err(e) = repo.create_doc(pk, &reg_item.id, &reg_item).await {
-                eprintln!("[ERROR] Gagal simpan firmware_registry ke Cosmos DB (pk={}): {}", pk, e);
-            }
+            let _ = repo
+                .create_doc("ota-registry", &reg_item.id, &reg_item)
+                .await;
             if let Some(target_dev) = device_id_input {
                 let ota_rec = OtaStatusRecord {
                     id: format!("ota-{}", target_dev),
