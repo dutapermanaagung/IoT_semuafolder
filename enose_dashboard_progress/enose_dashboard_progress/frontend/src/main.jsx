@@ -214,8 +214,7 @@ function App() {
   }, [devices, selectedDevice]);
 
   const timeSeriesData = useMemo(() => {
-    return filteredInferences
-      .slice(0, 60)
+    return [...filteredInferences]
       .reverse()
       .map((rec, i) => {
         const skor = rec.skor || rec.payload?.skor || [0, 0, 0, 0, 0, 0];
@@ -230,6 +229,16 @@ function App() {
           toluena: Number(((skor[5] || 0) * 100).toFixed(1)),
         };
       });
+  }, [filteredInferences]);
+
+  const avgScores = useMemo(() => {
+    if (filteredInferences.length === 0) return [0, 0, 0, 0, 0, 0];
+    const sums = [0, 0, 0, 0, 0, 0];
+    filteredInferences.forEach((rec) => {
+      const s = rec.skor || rec.payload?.skor || [0, 0, 0, 0, 0, 0];
+      for (let i = 0; i < 6; i++) sums[i] += Number(s[i] || 0);
+    });
+    return sums.map((v) => v / filteredInferences.length);
   }, [filteredInferences]);
 
   const totalPages = Math.max(
@@ -736,6 +745,39 @@ function App() {
                     );
                   })}
                 </div>
+              </div>
+            </section>
+            <section className="panel" style={{ marginTop: "16px" }}>
+              <div className="panel-header">
+                <h3>Rata-rata Skor Probabilitas 6 Gas (Seluruh Data Tampil)</h3>
+                <span className="badge badge-teal">
+                  {filteredInferences.length} sampel
+                </span>
+              </div>
+
+              <div className="gas-bars">
+                {GAS_LABELS_D2.map((gas, idx) => {
+                  const pct = Number(((avgScores[idx] || 0) * 100).toFixed(1));
+                  return (
+                    <div className="gas-bar-row" key={gas}>
+                      <strong style={{ textTransform: "capitalize" }}>
+                        {gas}
+                      </strong>
+                      <div className="gas-bar-track">
+                        <div
+                          className="gas-bar-fill"
+                          style={{
+                            width: `${Math.min(100, pct)}%`,
+                            backgroundColor: GAS_COLORS[gas],
+                          }}
+                        ></div>
+                      </div>
+                      <span style={{ textAlign: "right", fontWeight: 600 }}>
+                        {pct}%
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           </>
